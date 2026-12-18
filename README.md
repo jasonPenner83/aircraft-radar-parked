@@ -10,7 +10,7 @@ Android Auto 18.3+ **parked app** (full screen while parked, like YouTube).
   (emergencies flash red).
 - `+` / `−` (or pinch, or double-tap) for range 2–250 nm. `N`/`T` = north up / track up.
   `⛶` hides the system bars (that's what removes the Android Auto bar). `⟳` checks for updates.
-- The radar is covered while the phone's GPS says you're moving faster than 15 km/h.
+- Driving cover uses the truck's own speed from aa-proxy-rs on the Pi (`GET http://10.0.0.1/speed`, needs `collect_speed = true`). No speed reading means parked, so the radar stays up. The phone's GPS only places the radar.
 
 Data: live positions from [airplanes.live](https://airplanes.live/api-guide) (fallback
 [adsb.lol](https://api.adsb.lol)), routes/photos/owners from [adsbdb](https://www.adsbdb.com).

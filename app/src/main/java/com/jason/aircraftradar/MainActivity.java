@@ -44,8 +44,8 @@ import rikka.shizuku.Shizuku;
 public class MainActivity extends Activity implements RadarView.Listener, LocationListener {
     private static final long POLL_MS = 5_000;
     private static final long DROP_AFTER_MS = 60_000;
-    private static final float MOVING_KMH = 15f;   // cover the radar above this (phone GPS)
-    private static final float STOPPED_KMH = 8f;   // and lift the cover below this
+    private static final double MOVING_KMH = 15;   // cover the radar above this (truck speed)
+    private static final double STOPPED_KMH = 8;   // and lift the cover below this
     private static final int LOCATION_REQUEST = 1;
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -64,7 +64,10 @@ public class MainActivity extends Activity implements RadarView.Listener, Locati
     private LocationManager lm;
     private double myLat = Double.NaN, myLon = Double.NaN;
     private double myHeading = Double.NaN;
-    private float speedKmh = 0;
+    private double speedKmh = Double.NaN;
+    private String speedDetail = "";
+    private boolean speedBusy;
+    private final ExecutorService speedExec = Executors.newSingleThreadExecutor();
     private int movingFixes = 0;
     private boolean driving;
 
@@ -211,6 +214,7 @@ public class MainActivity extends Activity implements RadarView.Listener, Locati
         applyBars();
         startLocation();
         main.post(tick);
+        main.post(speedTick);
     }
 
     @Override
@@ -218,6 +222,7 @@ public class MainActivity extends Activity implements RadarView.Listener, Locati
         super.onPause();
         resumed = false;
         main.removeCallbacks(tick);
+        main.removeCallbacks(speedTick);
         if (lm != null) lm.removeUpdates(this);
     }
 
@@ -226,6 +231,7 @@ public class MainActivity extends Activity implements RadarView.Listener, Locati
         super.onDestroy();
         net.shutdownNow();
         lookups.shutdownNow();
+        speedExec.shutdownNow();
     }
 
     @Override
@@ -292,12 +298,9 @@ public class MainActivity extends Activity implements RadarView.Listener, Locati
         if (LocationManager.GPS_PROVIDER.equals(l.getProvider())) lastGps = SystemClock.elapsedRealtime();
         myLat = l.getLatitude();
         myLon = l.getLongitude();
-        if (l.hasSpeed()) {
-            speedKmh = l.getSpeed() * 3.6f;
-            if (speedKmh > 5 && l.hasBearing()) myHeading = l.getBearing();
-        }
+        // Phone GPS only places the radar (and turns it for track-up); it never decides "driving".
+        if (l.hasSpeed() && l.getSpeed() > 1.5f && l.hasBearing()) myHeading = l.getBearing();
         radar.setCenter(myLat, myLon, myHeading);
-        updateDrivingCover();
         if (Double.isNaN(lastPollLat)) pollNow();
     }
 
@@ -316,22 +319,47 @@ public class MainActivity extends Activity implements RadarView.Listener, Locati
     }
 
     /**
-     * Android Auto itself closes parked apps when the car reports it's moving, but the truck's
-     * aa-proxy setup can hide car speed from Android Auto, so the app also checks phone GPS.
+     * Driving cover, same rule as Nuvio Auto: only the truck's own speed counts (from aa-proxy on
+     * the Pi). No speed reading at all means "parked", so the radar stays up.
      */
-    private void updateDrivingCover() {
-        if (speedKmh > MOVING_KMH) movingFixes++;
-        else if (speedKmh < STOPPED_KMH) movingFixes = 0;
+    private final Runnable speedTick = new Runnable() {
+        @Override
+        public void run() {
+            if (!resumed) return;
+            if (!speedBusy) {
+                speedBusy = true;
+                speedExec.execute(() -> {
+                    TruckSpeed.Reading r = TruckSpeed.read(getApplicationContext());
+                    main.post(() -> {
+                        speedBusy = false;
+                        onTruckSpeed(r);
+                    });
+                });
+            }
+            main.postDelayed(this, 1000);
+        }
+    };
+
+    private void onTruckSpeed(TruckSpeed.Reading r) {
+        speedKmh = r.kmh;
+        speedDetail = r.detail;
+        radar.setSpeedLine(Double.isNaN(r.kmh)
+                ? "NO TRUCK SPEED · PARKED"
+                : String.format(Locale.US, "TRUCK %d KM/H", Math.round(r.kmh)));
+        if (Double.isNaN(r.kmh)) movingFixes = 0;           // no speed = parked
+        else if (r.kmh > MOVING_KMH) movingFixes++;
+        else if (r.kmh < STOPPED_KMH) movingFixes = 0;
         boolean nowDriving = movingFixes >= 3;
         if (nowDriving != driving) {
             driving = nowDriving;
             cover.setVisibility(driving ? View.VISIBLE : View.GONE);
             if (driving) select(null);
+            else pollNow();
         }
         if (driving) {
             cover.setText(String.format(Locale.US,
-                    "✈  RADAR PAUSED\n\nThe truck is moving (%d km/h by phone GPS).\nIt comes back when you stop.",
-                    Math.round(speedKmh)));
+                    "✈  RADAR PAUSED\n\nThe truck is moving (%d km/h).\nIt comes back when you stop.",
+                    Math.round(r.kmh)));
         }
     }
 

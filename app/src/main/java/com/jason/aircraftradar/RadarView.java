@@ -223,6 +223,12 @@ final class RadarView extends View {
         stale = isStale;
     }
 
+    private String speedLine = "";
+
+    void setSpeedLine(String s) {
+        speedLine = s == null ? "" : s;
+    }
+
     boolean toggleHeadingUp() {
         headingUp = !headingUp;
         return headingUp;
@@ -495,6 +501,10 @@ final class RadarView extends View {
         String clock = String.format(Locale.US, "%tH:%<tM:%<tS", System.currentTimeMillis());
         float cw = hud.measureText(clock);
         c.drawText(clock, right - cw, y + 17 * dp, hud);
+        if (!speedLine.isEmpty()) {
+            hudSmall.setColor(0xFF3FAF85);
+            c.drawText(speedLine, right - hudSmall.measureText(speedLine), y + 32 * dp, hudSmall);
+        }
     }
 
     private static String fmtRange(double nm) {
