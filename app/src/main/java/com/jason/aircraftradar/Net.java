@@ -142,6 +142,58 @@ final class Net {
         return o.optString(key, "").trim();
     }
 
+    /** Latest METAR for an airport, from aviationweather.gov (NOAA). Null if none. */
+    static final class Metar {
+        String raw = "", category = "", wind = "", visibility = "", temp = "", pressure = "", clouds = "";
+        long obsTimeSec;
+    }
+
+    static Metar metar(String icao) {
+        try {
+            JSONArray arr = new JSONArray(get("https://aviationweather.gov/api/data/metar?format=json&ids="
+                    + java.net.URLEncoder.encode(icao, "UTF-8")));
+            if (arr.length() == 0) return null;
+            JSONObject o = arr.getJSONObject(0);
+            Metar m = new Metar();
+            m.raw = o.optString("rawOb", "");
+            m.category = o.isNull("fltCat") ? "" : o.optString("fltCat", "");
+            m.obsTimeSec = o.optLong("obsTime", 0);
+            Object wdir = o.opt("wdir");
+            int wspd = o.optInt("wspd", -1);
+            int wgst = o.optInt("wgst", 0);
+            if (wspd == 0) m.wind = "Calm";
+            else if (wspd > 0) {
+                String dir = wdir instanceof Number ? String.format(Locale.US, "%03d°", ((Number) wdir).intValue())
+                        : "Variable";
+                m.wind = dir + " " + wspd + " kt" + (wgst > 0 ? " gust " + wgst : "");
+            }
+            if (!o.isNull("visib")) m.visibility = o.optString("visib", "") + " SM";
+            if (!o.isNull("temp")) {
+                m.temp = String.format(Locale.US, "%.0f°C", o.optDouble("temp"));
+                if (!o.isNull("dewp")) m.temp += String.format(Locale.US, " / dew %.0f°C", o.optDouble("dewp"));
+            }
+            if (!o.isNull("altim")) {
+                double hpa = o.optDouble("altim");
+                m.pressure = String.format(Locale.US, "%.0f hPa · %.2f inHg", hpa, hpa * 0.02953);
+            }
+            JSONArray cl = o.optJSONArray("clouds");
+            if (cl != null) {
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < cl.length(); i++) {
+                    JSONObject c = cl.optJSONObject(i);
+                    if (c == null) continue;
+                    if (sb.length() > 0) sb.append(", ");
+                    sb.append(c.optString("cover", ""));
+                    if (!c.isNull("base")) sb.append(" ").append(String.format(Locale.US, "%,d ft", c.optInt("base")));
+                }
+                m.clouds = sb.toString();
+            }
+            return m;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     static String get(String url) throws IOException {
         return new String(getBytes(url, 8_000_000), java.nio.charset.StandardCharsets.UTF_8);
     }

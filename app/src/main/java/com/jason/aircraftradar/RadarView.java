@@ -32,6 +32,8 @@ final class RadarView extends View {
     interface Listener {
         void onAircraftTapped(Aircraft a); // null = tapped empty sky
 
+        void onAirportTapped(Airports.Airport ap);
+
         void onRangeChanged(double rangeNm);
     }
 
@@ -44,6 +46,8 @@ final class RadarView extends View {
     // State
     private final List<Aircraft> aircraft = new ArrayList<>();
     private Aircraft selected;
+    private final List<Airports.Airport> airports = new ArrayList<>();
+    private Airports.Airport selectedAirport;
     private double centerLat = Double.NaN, centerLon = Double.NaN;
     private double rangeNm = 20;
     private boolean headingUp;
@@ -76,6 +80,10 @@ final class RadarView extends View {
     private final Paint hud = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint hudSmall = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint me = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint apRing = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint apRunway = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint apLabel = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint apSel = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path planePath = new Path();
     private final Path heliPath = new Path();
     private final Path tmpPath = new Path();
@@ -151,6 +159,18 @@ final class RadarView extends View {
         hudSmall.setTextSize(10.5f * dp);
         hudSmall.setTypeface(mono);
         me.setStyle(Paint.Style.FILL);
+        apRing.setStyle(Paint.Style.STROKE);
+        apRing.setStrokeWidth(1.6f * dp);
+        apRing.setColor(0xCC8FC3FF);
+        apRunway.setStyle(Paint.Style.STROKE);
+        apRunway.setStrokeCap(Paint.Cap.BUTT);
+        apRunway.setColor(0xFF6E93BF);
+        apLabel.setTextSize(10 * dp);
+        apLabel.setTypeface(monoBold);
+        apLabel.setColor(0xFF8FC3FF);
+        apSel.setStyle(Paint.Style.STROKE);
+        apSel.setStrokeWidth(2f * dp);
+        apSel.setColor(0xFF8FC3FF);
 
         buildPlanePaths();
 
@@ -163,7 +183,10 @@ final class RadarView extends View {
             @Override
             public boolean onSingleTapUp(MotionEvent e) {
                 Aircraft hit = hitTest(e.getX(), e.getY());
-                if (listener != null) listener.onAircraftTapped(hit);
+                Airports.Airport ap = hit == null ? hitAirport(e.getX(), e.getY()) : null;
+                if (listener == null) return true;
+                if (ap != null) listener.onAirportTapped(ap);
+                else listener.onAircraftTapped(hit);
                 return true;
             }
 
@@ -210,6 +233,15 @@ final class RadarView extends View {
 
     void setSelected(Aircraft a) {
         selected = a;
+    }
+
+    void setAirports(List<Airports.Airport> list) {
+        airports.clear();
+        airports.addAll(list);
+    }
+
+    void setSelectedAirport(Airports.Airport ap) {
+        selectedAirport = ap;
     }
 
     void setCenter(double lat, double lon, double headingDeg) {
@@ -375,6 +407,7 @@ final class RadarView extends View {
 
         float[] p = new float[2];
         float[] q = new float[2];
+        drawAirports(c, now, p, q);
         // Trails first, then planes.
         for (Aircraft a : aircraft) {
             int col = altitudeColor(a);
@@ -449,6 +482,77 @@ final class RadarView extends View {
 
         drawHud(c, now);
         postInvalidateOnAnimation();
+    }
+
+    private void drawAirports(Canvas c, long now, float[] p, float[] q) {
+        boolean runwaysVisible = rangeNm <= 30;
+        float pxPerFt = (float) (radius / (rangeNm * 6076.12));
+        for (Airports.Airport ap : airports) {
+            if (!project(ap.lat, ap.lon, p) || outside(p)) continue;
+            boolean drewRunways = false;
+            if (runwaysVisible && ap.kind != 'S' || rangeNm <= 10) {
+                for (Airports.Runway r : ap.runways) {
+                    if (!r.hasEnds()) continue;
+                    if (!project(r.leLat, r.leLon, p) || !project(r.heLat, r.heLon, q)) continue;
+                    apRunway.setStrokeWidth(Math.max(2.5f * dp, r.widthFt * pxPerFt * 2.5f));
+                    c.drawLine(p[0], p[1], q[0], q[1], apRunway);
+                    drewRunways = true;
+                }
+                project(ap.lat, ap.lon, p);
+            }
+            float rr = ap.kind == 'L' ? 7 * dp : ap.kind == 'M' ? 5.5f * dp : 3.5f * dp;
+            if (!drewRunways) {
+                c.drawCircle(p[0], p[1], rr, apRing);
+                if (ap.kind == 'L' || ap.kind == 'M') {
+                    for (int i = 0; i < 4; i++) {
+                        double a = Math.toRadians(i * 90 + 45);
+                        float x1 = p[0] + (float) (rr * Math.cos(a)), y1 = p[1] + (float) (rr * Math.sin(a));
+                        float x2 = p[0] + (float) ((rr + 3 * dp) * Math.cos(a)), y2 = p[1] + (float) ((rr + 3 * dp) * Math.sin(a));
+                        c.drawLine(x1, y1, x2, y2, apRing);
+                    }
+                }
+            }
+            boolean showLabel = ap.kind == 'L' || (ap.kind == 'M' && rangeNm <= 80) || rangeNm <= 15
+                    || ap == selectedAirport;
+            if (showLabel) {
+                String t = ap.shortCode();
+                float tw = apLabel.measureText(t);
+                c.drawText(t, p[0] - tw / 2, p[1] + rr + 13 * dp, labelShadowFor(apLabel));
+                c.drawText(t, p[0] - tw / 2, p[1] + rr + 13 * dp, apLabel);
+            }
+            if (ap == selectedAirport) {
+                float s = 16 * dp + 3 * dp * (float) Math.sin(now / 180.0);
+                c.drawCircle(p[0], p[1], s, apSel);
+                c.drawLine(cx, cy, p[0], p[1], selLine);
+            }
+        }
+    }
+
+    private final Paint apShadow = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    private Paint labelShadowFor(Paint src) {
+        apShadow.set(src);
+        apShadow.setColor(0xDD000000);
+        apShadow.setStyle(Paint.Style.STROKE);
+        apShadow.setStrokeWidth(3 * dp);
+        return apShadow;
+    }
+
+    private Airports.Airport hitAirport(float x, float y) {
+        float[] p = new float[2];
+        Airports.Airport best = null;
+        float bestD = 28 * dp;
+        for (Airports.Airport ap : airports) {
+            if (!project(ap.lat, ap.lon, p)) continue;
+            float d = (float) Math.hypot(p[0] - x, p[1] - y);
+            // Prefer bigger airports when two are close together.
+            if (ap.kind == 'L') d -= 4 * dp;
+            if (d < bestD) {
+                bestD = d;
+                best = ap;
+            }
+        }
+        return best;
     }
 
     private boolean outside(float[] p) {

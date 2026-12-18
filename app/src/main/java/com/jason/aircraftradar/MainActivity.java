@@ -58,6 +58,12 @@ public class MainActivity extends Activity implements RadarView.Listener, Locati
     private LinearLayout content;
     private RadarView radar;
     private DetailsPanel panel;
+    private AirportPanel airportPanel;
+    private Airports airportDb;
+    private Airports.Airport selectedAirport;
+    private double apLat = Double.NaN, apLon = Double.NaN, apRange;
+    private final Map<String, Net.Metar> metarCache = new HashMap<>();
+    private final Map<String, Long> metarAt = new HashMap<>();
     private TextView cover, toast, barsBtn, upBtn;
     private Aircraft selected;
 
@@ -94,8 +100,21 @@ public class MainActivity extends Activity implements RadarView.Listener, Locati
         radar.setListener(this);
         panel = new DetailsPanel(this, () -> select(null));
         panel.setVisibility(View.GONE);
+        airportPanel = new AirportPanel(this, new AirportPanel.Actions() {
+            @Override
+            public void onClose() {
+                selectAirport(null);
+            }
+
+            @Override
+            public void onListen(Airports.Airport ap) {
+                listenToAtc(ap);
+            }
+        });
+        airportPanel.setVisibility(View.GONE);
         content.addView(radar);
         content.addView(panel);
+        content.addView(airportPanel);
         root.addView(content, new FrameLayout.LayoutParams(-1, -1));
 
         // Controls, bottom left.
@@ -153,6 +172,32 @@ public class MainActivity extends Activity implements RadarView.Listener, Locati
                     Manifest.permission.ACCESS_COARSE_LOCATION}, LOCATION_REQUEST);
         }
         radar.setStatus("WAITING FOR GPS", true);
+
+        lookups.execute(() -> {
+            try {
+                Airports db = Airports.load(getApplicationContext());
+                main.post(() -> {
+                    airportDb = db;
+                    refreshAirports(true);
+                });
+            } catch (Exception e) {
+                main.post(() -> showToast("Couldn't load airports: " + e.getMessage()));
+            }
+        });
+    }
+
+    /** Recomputes the airports worth drawing when we've moved or zoomed. */
+    private void refreshAirports(boolean force) {
+        if (airportDb == null || Double.isNaN(myLat)) return;
+        double range = radar.getRangeNm();
+        if (!force && !Double.isNaN(apLat) && range == apRange
+                && Geo.distanceNm(apLat, apLon, myLat, myLon) < Math.max(0.5, range / 20)) return;
+        apLat = myLat;
+        apLon = myLon;
+        apRange = range;
+        java.util.List<Airports.Airport> list = airportDb.near(myLat, myLon, range * 1.5, range);
+        if (selectedAirport != null && !list.contains(selectedAirport)) list.add(selectedAirport);
+        radar.setAirports(list);
     }
 
     private TextView button(String label, View.OnClickListener l) {
@@ -198,6 +243,7 @@ public class MainActivity extends Activity implements RadarView.Listener, Locati
             panel.setPhotoHeight((int) (140 * dp));
         }
         panel.setLayoutParams(plp);
+        airportPanel.setLayoutParams(new LinearLayout.LayoutParams(plp.width, plp.height));
     }
 
     @Override
@@ -301,6 +347,7 @@ public class MainActivity extends Activity implements RadarView.Listener, Locati
         // Phone GPS only places the radar (and turns it for track-up); it never decides "driving".
         if (l.hasSpeed() && l.getSpeed() > 1.5f && l.hasBearing()) myHeading = l.getBearing();
         radar.setCenter(myLat, myLon, myHeading);
+        refreshAirports(false);
         if (Double.isNaN(lastPollLat)) pollNow();
     }
 
@@ -353,8 +400,12 @@ public class MainActivity extends Activity implements RadarView.Listener, Locati
         if (nowDriving != driving) {
             driving = nowDriving;
             cover.setVisibility(driving ? View.VISIBLE : View.GONE);
-            if (driving) select(null);
-            else pollNow();
+            if (driving) {
+                select(null);
+                selectAirport(null);
+            } else {
+                pollNow();
+            }
         }
         if (driving) {
             cover.setText(String.format(Locale.US,
@@ -374,6 +425,9 @@ public class MainActivity extends Activity implements RadarView.Listener, Locati
             updateStatus(now);
             if (selected != null && panel.getVisibility() == View.VISIBLE) {
                 panel.showLive(selected, myLat, myLon, now);
+            }
+            if (selectedAirport != null) {
+                airportPanel.showLive(myLat, myLon, trafficNear(selectedAirport, now));
             }
             main.postDelayed(this, 1000);
         }
@@ -457,11 +511,87 @@ public class MainActivity extends Activity implements RadarView.Listener, Locati
 
     @Override
     public void onAircraftTapped(Aircraft a) {
+        if (a == null) selectAirport(null);
         select(a);
     }
 
     @Override
+    public void onAirportTapped(Airports.Airport ap) {
+        selectAirport(ap);
+    }
+
+    private void selectAirport(Airports.Airport ap) {
+        selectedAirport = ap;
+        radar.setSelectedAirport(ap);
+        if (ap == null) {
+            airportPanel.setVisibility(View.GONE);
+            return;
+        }
+        if (selected != null) select(null);
+        airportPanel.show(ap, airportDb.freqs(ap.ident));
+        airportPanel.setVisibility(View.VISIBLE);
+        airportPanel.showLive(myLat, myLon, trafficNear(ap, SystemClock.elapsedRealtime()));
+        Long at = metarAt.get(ap.ident);
+        if (at != null && SystemClock.elapsedRealtime() - at < 10 * 60_000) {
+            airportPanel.setMetar(ap, metarCache.get(ap.ident));
+            return;
+        }
+        lookups.execute(() -> {
+            Net.Metar m = Net.metar(ap.ident);
+            main.post(() -> {
+                metarCache.put(ap.ident, m);
+                metarAt.put(ap.ident, SystemClock.elapsedRealtime());
+                airportPanel.setMetar(ap, m);
+            });
+        });
+    }
+
+    /** Aircraft within 10 nm of the airport and below 6,000 ft above it: likely arriving/departing. */
+    private String trafficNear(Airports.Airport ap, long now) {
+        StringBuilder sb = new StringBuilder();
+        int n = 0;
+        for (Aircraft a : aircraft.values()) {
+            double[] ll = a.predict(now);
+            double d = Geo.distanceNm(ap.lat, ap.lon, ll[0], ll[1]);
+            if (d > 10) continue;
+            if (!a.onGround && a.altFt != Aircraft.NO_ALT && a.altFt - ap.elevFt > 6000) continue;
+            n++;
+            if (n <= 8) {
+                String what = a.onGround ? "on ground" : a.vrateFpm < -300 ? "descending" : a.vrateFpm > 300 ? "climbing" : "";
+                sb.append(String.format(Locale.US, "%-8s %4.1f nm  %s %s\n", a.label(), d, a.altitudeText(), what));
+            }
+        }
+        if (n == 0) return "Nothing within 10 nm below 6,000 ft";
+        String head = n + (n == 1 ? " aircraft" : " aircraft") + " within 10 nm, low:\n";
+        return head + sb.toString().trim() + (n > 8 ? "\n…" : "");
+    }
+
+    /**
+     * LiveATC's terms don't allow playing their streams inside other apps without permission,
+     * so this opens LiveATC's own page for the airport on the phone. Audio plays through the
+     * truck like any phone audio.
+     */
+    private void listenToAtc(Airports.Airport ap) {
+        android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_VIEW,
+                android.net.Uri.parse("https://www.liveatc.net/search/?icao=" + ap.ident));
+        i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+        android.app.ActivityOptions opts = android.app.ActivityOptions.makeBasic();
+        if (onCarScreen()) opts.setLaunchDisplayId(Display.DEFAULT_DISPLAY);
+        try {
+            startActivity(i, opts.toBundle());
+            showToast(onCarScreen() ? "LiveATC opened on the phone" : "Opening LiveATC…");
+        } catch (Exception e) {
+            try {
+                startActivity(i);
+            } catch (Exception e2) {
+                showToast("No browser to open LiveATC");
+            }
+        }
+    }
+
+    @Override
     public void onRangeChanged(double rangeNm) {
+        refreshAirports(true);
         if (wantedRadius() > lastRadius) main.postDelayed(this::pollNow, 300);
         showToast(String.format(Locale.US, "Range %s nm", rangeNm < 10 ? String.valueOf(rangeNm) : String.valueOf(Math.round(rangeNm))));
     }
@@ -473,6 +603,7 @@ public class MainActivity extends Activity implements RadarView.Listener, Locati
             panel.setVisibility(View.GONE);
             return;
         }
+        if (selectedAirport != null) selectAirport(null);
         panel.setVisibility(View.VISIBLE);
         loadInfo(a);
         panel.showLive(a, myLat, myLon, SystemClock.elapsedRealtime());
