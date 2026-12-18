@@ -162,6 +162,13 @@ public class MainActivity extends Activity implements RadarView.Listener, Locati
         cover.setVisibility(View.GONE);
         root.addView(cover, new FrameLayout.LayoutParams(-1, -1));
 
+        // Keep everything clear of the status/nav bars and camera cutout when they're showing.
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            android.graphics.Insets i = insets.getInsets(WindowInsets.Type.systemBars()
+                    | WindowInsets.Type.displayCutout());
+            v.setPadding(i.left, i.top, i.right, i.bottom);
+            return WindowInsets.CONSUMED;
+        });
         setContentView(root);
         barsHidden = onCarScreen();
         layoutForShape();
