@@ -1,0 +1,69 @@
+# Builds Aircraft Radar and publishes it to the "radar-latest" release (AircraftRadar.apk +
+# version.txt, which the in-app updater reads). Every build is signed with ci/debug.keystore and
+# the workflow fails if the APK ends up signed with anything else, so updates always install over
+# the previous build.
+name: Aircraft Radar Build
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: radar-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  EXPECTED_CERT_SHA256: 3db57d61f4ea5ce0b0b2935539103dc6faed32d44ca84c5c98ed78193ec2dc18
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Build APK
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease -PversionCode=${{ github.run_number }} --stacktrace
+
+      - name: Check signing key
+        run: |
+          APK=app/build/outputs/apk/release/app-release.apk
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" verify --print-certs "$APK" | tee certs.txt
+          GOT=$(grep -m1 'SHA-256 digest' certs.txt | awk '{print $NF}')
+          if [ "$GOT" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "::error::APK signed with $GOT, expected $EXPECTED_CERT_SHA256"; exit 1
+          fi
+          "$BT/aapt2" dump xmltree --file AndroidManifest.xml "$APK" | grep -E 'appCategory|CAR_LAUNCHER|versionCode' || true
+          mkdir -p out
+          cp "$APK" out/AircraftRadar.apk
+          echo "${{ github.run_number }}" > out/version.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AircraftRadar-${{ github.run_number }}
+          path: out/*
+
+      - name: Publish to the radar-latest release
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/project-thread-z5t0co')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view radar-latest >/dev/null 2>&1 || \
+            gh release create radar-latest --title "Aircraft Radar (latest build)" --notes "Latest build." --target "$GITHUB_SHA" --latest
+          gh release upload radar-latest out/AircraftRadar.apk out/version.txt --clobber
+          gh release edit radar-latest --notes "Aircraft Radar build 1.${{ github.run_number }} (${GITHUB_SHA::7}).
+
+          First install: download AircraftRadar.apk and install it with KingInstaller + Shizuku (so it gets the Play Store installer record Android Auto needs). After that, tap the ⟳ button in the app to update in place."

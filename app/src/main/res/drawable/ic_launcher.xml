@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Radar scope with a plane: dark disc, green rings, sweep, and an airplane silhouette. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:fillColor="#FF061410" android:pathData="M54,4a50,50 0,1 1,0 100a50,50 0,1 1,0 -100z" />
+    <path android:strokeColor="#FF1F7A5A" android:strokeWidth="2.5" android:fillColor="#00000000"
+        android:pathData="M54,14a40,40 0,1 1,0 80a40,40 0,1 1,0 -80z" />
+    <path android:strokeColor="#FF1F7A5A" android:strokeWidth="2" android:fillColor="#00000000"
+        android:pathData="M54,30a24,24 0,1 1,0 48a24,24 0,1 1,0 -48z" />
+    <path android:fillColor="#5530FF9A" android:pathData="M54,54 L54,14 A40,40 0 0,1 88.6,34 Z" />
+    <path android:strokeColor="#FF6BFFB8" android:strokeWidth="2.5" android:pathData="M54,54 L88.6,34" />
+    <path android:fillColor="#FF33D6FF"
+        android:pathData="M70,58 l1.4,4 0,6 10.5,5.4 0,1.8 -10.5,-2.4 -0.3,6 3.4,2.4 0,1.4 -4.5,-1.1 -4.5,1.1 0,-1.4 3.4,-2.4 -0.3,-6 -10.5,2.4 0,-1.8 10.5,-5.4 0,-6z" />
+</vector>
