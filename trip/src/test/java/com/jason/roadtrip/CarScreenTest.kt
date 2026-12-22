@@ -60,6 +60,25 @@ class CarScreenTest {
         TripEngine.setForTest(null, Settings(), 87.0, 0.0, false, LatLon(49.9, -97.1), Double.NaN); shot("empty")
     }
 
+    @Test @Config(sdk = [34], qualifiers = "w412dp-h915dp-420dpi")
+    fun phoneScreenDraws() {
+        val t = Fake.trip(now)
+        val a = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        fun snap(name: String) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            val v = a.window.decorView
+            val b = Bitmap.createBitmap(1080, 2400, Bitmap.Config.ARGB_8888)
+            v.measure(android.view.View.MeasureSpec.makeMeasureSpec(1080, 1 shl 30), android.view.View.MeasureSpec.makeMeasureSpec(2400, 1 shl 30))
+            v.layout(0, 0, 1080, 2400)
+            v.draw(Canvas(b))
+            File("build/shots/$name.png").apply { parentFile!!.mkdirs() }.outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        }
+        TripEngine.setForTest(t, Settings(), 87.0, 0.0, false, t.route.pointAt(0.0), Double.NaN)
+        snap("phone")
+        TripEngine.setForTest(null, Settings(), 87.0, 0.0, false, null, Double.NaN)
+        snap("phone-empty")
+    }
+
     @Test fun templatesAreAcceptedByTheLibrary() {
         put(60.0, 118.0)
         val c = TestCarContext.createCarContext(app)
@@ -74,38 +93,59 @@ class CarScreenTest {
         AheadScreen(c).onGetTemplate()
     }
 
-    @Test fun aDriveRaisesRemindersAndArrives() {
+    /** Drives the whole route at 118 km/h. A [good] driver makes the planned stops; the other never stops. */
+    private fun drive(good: Boolean): List<String> {
         val t = Fake.trip(now)
         val r = t.route
         TripEngine.setForTest(t, Settings(), 87.0, 0.0, true, r.pointAt(0.0), Double.NaN)
+        TripEngine.startDrive()
         val alerts = ArrayList<String>()
-        TripEngine.onAlert = { alerts += it.title; println("@${TripEngine.kmNow.toInt()} ${it.title} | ${it.text}") }
-        var km = 0.0
-        var clock = 1_000_000_000_000L
-        val base = System.currentTimeMillis()
+        TripEngine.onAlert = { alerts += it.title; println("  @${TripEngine.kmNow.toInt()} ${it.title} | ${it.text}") }
+        val base = now
         var i = 0
-        while (km < r.totalKm - .2 && TripEngine.driving) {
-            km += .82
-            clock += 25_000_000_000L
+        fun fix(km: Double, mps: Float) {
             i++
-            TripEngine.wallClock = { base / 1000 + i * 25L }
+            TripEngine.wallClock = { base + i * 25L }
             val p = r.pointAt(km)
             TripEngine.onFix(Location("gps").apply {
-                latitude = p.lat; longitude = p.lon; speed = 32.8f; time = base + i * 25_000L
-                elapsedRealtimeNanos = clock
+                latitude = p.lat; longitude = p.lon; speed = mps
+                elapsedRealtimeNanos = 1_000_000_000_000L + i * 25_000_000_000L
             })
         }
-        println("ALERTS $alerts")
-        println("fuel ${TripEngine.fuelPct()} gained ${TripEngine.gainedSec} burned ${TripEngine.burnedL}")
+        var km = 0.0
+        while (km < r.totalKm - .2 && TripEngine.driving) {
+            val next = TripEngine.plan!!.stops.firstOrNull { it.km > km }
+            km += .82
+            fix(km, 32.8f)
+            if (good && next != null && next.km <= km) {
+                if (next.fuel) TripEngine.filledUp()
+                repeat(30) { fix(km, 0f) }
+            }
+        }
         TripEngine.wallClock = { System.currentTimeMillis() / 1000 }
-        assertFalse(TripEngine.driving)
-        assertTrue(alerts.any { it.startsWith("Fuel in") })
-        assertTrue(alerts.any { it.startsWith("Break in") })
-        assertTrue(alerts.any { it.endsWith("ahead") })
-        assertTrue("nagging: $alerts", alerts.size <= 14)
-        assertTrue(TripEngine.gainedSec > 60)
-        assertTrue(TripEngine.fuelPct()!! < 15)
         TripEngine.onAlert = null
+        println("DRIVE good=$good $alerts fuel ${TripEngine.fuelPct()} gained ${TripEngine.gainedSec}")
+        assertFalse("never arrived", TripEngine.driving)
+        return alerts
+    }
+
+    @Test fun plannedStopsGetOneReminderEach() {
+        val a = drive(good = true)
+        assertTrue(a.any { it.startsWith("Fuel in") })
+        assertTrue(a.any { it.startsWith("Break in") })
+        assertTrue(a.any { it == "Heavy snow ahead" })
+        assertFalse(a.contains("Time for a break"))
+        assertTrue("nagging: $a", a.size <= 6)
+        assertTrue(TripEngine.fuelPct()!! > 20)
+        assertTrue(TripEngine.gainedSec > 60)
+    }
+
+    @Test fun skippingStopsKeepsWarningWithoutNagging() {
+        val a = drive(good = false)
+        assertTrue(a.contains("Time for a break"))
+        assertTrue(a.count { it.startsWith("Fuel in") } >= 3)
+        assertTrue("nagging: $a", a.size <= 12)
+        assertTrue(TripEngine.fuelPct()!! < 5)
     }
 
     @Test fun listsReadWell() {

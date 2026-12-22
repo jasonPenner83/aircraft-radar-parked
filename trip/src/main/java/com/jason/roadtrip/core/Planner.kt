@@ -110,6 +110,8 @@ object Planner {
         val breakSec = s.breakEveryMin * 60.0
 
         while (stops.size < 40) {
+            // Keep offering the stop you're pulling up to; between planned stops, leave some road.
+            val gap = if (stops.isEmpty()) 0.0 else 5.0
             val toReserve = pos + max(0.0, fuel - s.reserveL) / lPerKm
             val toEmpty = pos + fuel / lPerKm
             val breakKm = route.kmAt(route.secAt(pos) + max(0.0, breakSec - awake))
@@ -126,7 +128,7 @@ object Planner {
             var poi: Poi?
             var town: Town? = null
             if (fuelDrives) {
-                poi = pick(stations, pos, max(target, pos + 15), clock, route)
+                poi = pick(stations, pos, gap, max(target, pos + 15), clock, route)
                 if (poi == null) {
                     // Nothing before the reserve: use the first station past it, if the tank can reach it.
                     poi = stations.firstOrNull { it.km > pos + 1 && it.km <= toEmpty && it.km < end }
@@ -145,13 +147,13 @@ object Planner {
                 // break is overdue the next place up the road is the answer.
                 val late = target + if (awake >= breakSec) 60.0 else BREAK_LATE_KM
                 val near = pois.filter { it.km < end - 1 }
-                poi = pick(near.filter { it.km >= target - BREAK_EARLY_KM }, pos, late, clock, route, awake >= breakSec)
+                poi = pick(near.filter { it.km >= target - BREAK_EARLY_KM }, pos, gap, late, clock, route, awake >= breakSec)
                 if (poi == null) {
                     town = towns.filter {
-                        it.rank <= 2 && it.offKm < 4 && it.km > pos + 5 && it.km >= target - BREAK_EARLY_KM && it.km <= late
+                        it.rank <= 2 && it.offKm < 4 && it.km > pos + gap && it.km >= target - BREAK_EARLY_KM && it.km <= late
                     }.minByOrNull { Math.abs(it.km - target) + it.rank * 8 }
                 }
-                if (poi == null && town == null) poi = pick(near.filter { it.km >= target - 2 * BREAK_EARLY_KM }, pos, target, clock, route)
+                if (poi == null && town == null) poi = pick(near.filter { it.km >= target - 2 * BREAK_EARLY_KM }, pos, gap, target, clock, route)
             }
 
             val km = (poi?.km ?: town?.km ?: max(target, pos + 1)).coerceAtMost(end)
@@ -187,8 +189,8 @@ object Planner {
     }
 
     /** Best place in the last stretch before [target]: late, close to the road, open at night. */
-    private fun pick(all: List<Poi>, pos: Double, target: Double, clock: Long, route: Route, soonest: Boolean = false): Poi? {
-        val reach = all.filter { it.km > pos + 5 && it.km <= target }
+    private fun pick(all: List<Poi>, pos: Double, gap: Double, target: Double, clock: Long, route: Route, soonest: Boolean = false): Poi? {
+        val reach = all.filter { it.km > pos + gap && it.km <= target }
         if (reach.isEmpty()) return null
         if (soonest) return reach.minByOrNull { it.km + it.offKm * 6 }
         val latest = reach.maxOf { it.km }
