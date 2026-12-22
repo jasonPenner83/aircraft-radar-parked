@@ -31,6 +31,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+          cache: gradle # Maven Central rate-limits (429) builds that download everything each time
 
       - name: Build APK
         run: |
