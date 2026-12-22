@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A browser has to open plain http pages too (home servers, the Pi's own page). Addresses typed
+     without a scheme still go to https first. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

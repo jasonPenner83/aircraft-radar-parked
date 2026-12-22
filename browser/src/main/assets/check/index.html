@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Screen check</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0b111b; color: #e8eef7; font: 15px/1.4 system-ui, sans-serif; }
+  main { display: flex; flex-wrap: wrap; gap: 14px; padding: 12px; }
+  section { flex: 1 1 320px; min-width: 0; }
+  video { width: 100%; aspect-ratio: 16/9; background: #3a1030; border-radius: 8px; display: block; }
+  .buttons { display: flex; gap: 8px; margin: 10px 0; }
+  button { flex: 1; min-height: 48px; border: 1px solid #5bc0ff; border-radius: 8px; background: #15263a;
+    color: #fff; font: inherit; }
+  button.on { background: #1f5f8f; }
+  table { width: 100%; border-collapse: collapse; }
+  td { padding: 4px 6px; border-bottom: 1px solid #1d2a3d; vertical-align: top; overflow-wrap: anywhere; }
+  td:first-child { color: #9fb3cc; width: 45%; }
+  #result { font-weight: 600; min-height: 2.8em; margin: 0; }
+</style>
+<main>
+  <section>
+    <video id="v" playsinline controls></video>
+    <div class="buttons">
+      <button data-level="">Standard test</button>
+      <button data-level="HW_SECURE_ALL">Hardware test</button>
+    </div>
+    <p id="result">Tap Standard test. It plays a free protected clip, no account needed.</p>
+  </section>
+  <section><table id="t"></table></section>
+</main>
+<script src="shaka-player.js"></script>
+<script>
+const CLIP = 'https://storage.googleapis.com/shaka-demo-assets/sintel-widevine/dash.mpd';
+const LICENSE = 'https://cwip-shaka-proxy.appspot.com/no_auth';
+const video = document.getElementById('v'), result = document.getElementById('result');
+const table = document.getElementById('t');
+function row(name, value) {
+  const r = table.insertRow();
+  r.insertCell().textContent = name;
+  r.insertCell().textContent = value;
+}
+async function level(robustness) {
+  try {
+    await navigator.requestMediaKeySystemAccess('com.widevine.alpha', [{
+      initDataTypes: ['cenc'],
+      videoCapabilities: [{ contentType: 'video/mp4; codecs="avc1.4d401f"', robustness }],
+    }]);
+    return true;
+  } catch (e) { return false; }
+}
+(async () => {
+  try { for (const [n, v] of (await (await fetch('info.json')).json()).rows) row(n, v); }
+  catch (e) { row('Device info', 'not available'); }
+  row('Browser: standard protection', await level('SW_SECURE_CRYPTO') ? 'yes' : 'no');
+  row('Browser: hardware protection', await level('HW_SECURE_ALL') ? 'yes' : 'no');
+})();
+
+let player, timer, run = 0;
+async function test(robustness, button) {
+  const mine = ++run;
+  clearInterval(timer);
+  document.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === button));
+  result.textContent = 'Loading…';
+  try {
+    if (player) await player.destroy();
+    if (mine !== run) return;
+    player = new shaka.Player();
+    await player.attach(video);
+    player.addEventListener('error', e => { if (mine === run) fail(e.detail); });
+    player.configure({ drm: { servers: { 'com.widevine.alpha': LICENSE },
+      advanced: { 'com.widevine.alpha': robustness ? { videoRobustness: [robustness] } : {} } } });
+    await player.load(CLIP, 30);
+    if (mine !== run) return;
+    await video.play();
+    timer = setInterval(() => {
+      const q = video.getVideoPlaybackQuality();
+      if (video.currentTime > 31 && q.totalVideoFrames > 0) {
+        result.textContent = 'The clip is playing (' + video.videoWidth + 'x' + video.videoHeight +
+          '). If you see a moving picture, this screen accepts it. If the box is black, it does not.';
+      }
+    }, 500);
+  } catch (e) { if (mine === run) fail(e); }
+}
+function fail(e) {
+  clearInterval(timer);
+  result.textContent = 'Did not play: ' + (e && e.code ? 'Shaka error ' + e.code + ' ' +
+    JSON.stringify(e.data || []).slice(0, 160) : e);
+}
+document.querySelectorAll('button').forEach(b => b.onclick = () => test(b.dataset.level, b));
+</script>
+</html>
