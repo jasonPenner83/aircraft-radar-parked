@@ -38,7 +38,8 @@ class LiveTest {
         var t0 = System.currentTimeMillis()
         fun lap(s: String) { println("LIVE $s ${System.currentTimeMillis() - t0} ms"); t0 = System.currentTimeMillis() }
         val r = Router.route(wpg, LatLon(dest.lat, dest.lon)); lap("route ${r.totalKm.toInt()} km ${TripEngine.hm(r.totalSec)} ${r.pts.size} pts")
-        val raw = Along.load(r); lap("overpass ${raw.sumOf { it.length }} bytes in ${raw.size}")
+        org.robolectric.shadows.ShadowLog.stream = System.out
+        val raw = Along.load(r); raw.forEach { println("RAW ${it.length} ${it.take(160).replace('\n', ' ')}") }; lap("overpass ${raw.sumOf { it.length }} bytes in ${raw.size}")
         val f = Along.parse(raw, r); lap("parsed ${f.pois.count { it.fuel }} stations, ${f.pois.count { !it.fuel }} rest areas, ${f.towns.size} towns")
         val n = Router.loadLimits(r); lap("limits on $n of ${r.pts.size} points: ${r.limit.filter { !it.isNaN() }.groupingBy { it }.eachCount()}")
         println("LIMITED KM ${(0 until r.pts.size - 1).filter { !r.limit[it].isNaN() }.sumOf { r.cumKm[it + 1] - r.cumKm[it] }.toInt()}")

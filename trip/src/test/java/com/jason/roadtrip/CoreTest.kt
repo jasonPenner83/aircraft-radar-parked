@@ -177,6 +177,12 @@ class CoreTest {
         assertEquals("Virden", Planner.townNear(f.towns, 45.0))
     }
 
+    @Test fun spotsAnUnfinishedStationList() {
+        assertTrue(Along.complete("""{"elements":[]}"""))
+        assertFalse(Along.complete("""{"elements":[],"remark":"runtime error: Query timed out"}"""))
+        assertFalse(Along.complete("<html>busy</html>"))
+    }
+
     @Test fun parsesSearch() {
         val b = """{"features":[{"geometry":{"coordinates":[-104.6,50.45]},"properties":{"name":"Regina","state":"Saskatchewan","country":"Canada"}}]}"""
         val p = Search.parse(b).single()

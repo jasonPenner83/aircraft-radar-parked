@@ -17,6 +17,7 @@ data class Place(val name: String, val detail: String, val lat: Double, val lon:
 
 private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 private fun f5(d: Double) = String.format(Locale.US, "%.5f", d)
+private fun f4(d: Double) = String.format(Locale.US, "%.4f", d)
 private fun JSONObject.str(k: String) = if (isNull(k)) "" else optString(k, "").trim()
 
 /** Place search: Photon (OpenStreetMap data). */
@@ -199,8 +200,6 @@ object Forecast {
             "&forecast_days=${days.coerceIn(1, 16)}")
     }
 
-    private fun f4(d: Double) = String.format(Locale.US, "%.4f", d)
-
     fun parse(body: String, kms: List<Double>, names: List<String>): List<WxPoint> {
         val arr = if (body.trimStart().startsWith("[")) JSONArray(body) else JSONArray().put(JSONObject(body))
         return (0 until minOf(arr.length(), kms.size)).map { i ->
@@ -246,30 +245,43 @@ object Along {
     class Found(val pois: List<Poi>, val towns: List<Town>)
 
     fun query(line: List<LatLon>): String {
-        val pts = line.joinToString(",") { "${f5(it.lat)},${f5(it.lon)}" }
-        return "[out:json][timeout:60];(" +
+        val pts = line.joinToString(",") { "${f4(it.lat)},${f4(it.lon)}" }
+        // The box is only there to make the server's search quicker.
+        val box = "${f4(line.minOf { it.lat } - .1)},${f4(line.minOf { it.lon } - .15)}," +
+            "${f4(line.maxOf { it.lat } + .1)},${f4(line.maxOf { it.lon } + .15)}"
+        return "[out:json][timeout:25][bbox:$box];(" +
             "nwr[amenity=fuel](around:2500,$pts);" +
             "nwr[highway~\"^(services|rest_area)$\"](around:1000,$pts);" +
-            "node[place~\"^(city|town|village|hamlet)$\"](around:9000,$pts););out center tags;"
+            "node[place~\"^(city|town|village)$\"](around:8000,$pts););out center tags;"
     }
 
-    /** Looks the route up in stretches of about 400 km. Returns raw answers, so they can be saved. */
+    /** Overpass can answer 200 with an error page, or with a partial list and a remark. */
+    fun complete(body: String): Boolean {
+        val o = runCatching { JSONObject(body) }.getOrNull() ?: return false
+        return o.has("elements") && !o.optString("remark").contains("error", true)
+    }
+
+    /** Looks the route up in stretches of about 250 km. Returns raw answers, so parsing can be tested. */
     fun load(route: Route): List<String> {
         val out = ArrayList<String>()
         var a = 0
         while (a < route.pts.size - 1) {
             var b = a + 1
-            while (b < route.pts.size - 1 && route.cumKm[b + 1] - route.cumKm[a] < 400) b++
-            val body = "data=" + enc(query(Geo.simplify(route.pts.subList(a, b + 1), 0.3)))
+            while (b < route.pts.size - 1 && route.cumKm[b + 1] - route.cumKm[a] < 250) b++
+            val body = "data=" + enc(query(Geo.simplify(route.pts.subList(a, b + 1), 0.4)))
             var last: Exception? = null
             for (h in HOSTS) {
-                try {
-                    out += Http.post(h, body, "application/x-www-form-urlencoded")
-                    last = null
-                    break
+                last = try {
+                    val r = Http.post(h, body, "application/x-www-form-urlencoded")
+                    if (complete(r)) {
+                        out += r
+                        null
+                    } else java.io.IOException("the station server is busy")
                 } catch (e: Exception) {
-                    last = e
+                    e
                 }
+                if (last == null) break
+                android.util.Log.w("RoadTrip", "$h: ${last.message}")
             }
             last?.let { throw it }
             a = b
@@ -296,7 +308,7 @@ object Along {
                     val name = t.str("name:en").ifEmpty { t.str("name") }
                     if (name.isEmpty()) continue
                     val s = route.snap(p)
-                    towns += Town(s.km, s.offKm, name, listOf("city", "town", "village", "hamlet").indexOf(place))
+                    towns += Town(s.km, s.offKm, name, listOf("city", "town", "village").indexOf(place))
                     continue
                 }
                 if (t.str("access") in listOf("private", "no") || t.str("disused") == "yes") continue
