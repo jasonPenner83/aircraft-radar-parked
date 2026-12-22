@@ -10,7 +10,8 @@ Chrome's engine, with the phone's own Widevine.
 - `⤢` hides the browser's own bar; swipe down from the top edge to bring it back. A site's own
   full-screen button fills the whole screen.
 - `Desktop` asks for the desktop version of a site, remembered per site.
-- Sign in **on the phone** first. The truck shares the same sign-ins.
+- Sign in **on the phone** first. The truck shares the same sign-ins. Saved passwords come from the
+  phone's own autofill service. Chrome profile sync isn't possible: Google keeps it for its own browser.
 - **Screen check** shows what the current screen reports about protected video and plays a free
   protected test clip.
 - The driving cover hides the picture (not the sound) while aa-proxy reports the truck moving. It

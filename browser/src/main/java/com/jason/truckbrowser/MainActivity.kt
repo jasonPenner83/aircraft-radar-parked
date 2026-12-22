@@ -190,6 +190,7 @@ class MainActivity : Activity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             imeOptions = EditorInfo.IME_ACTION_GO
             setSelectAllOnFocus(true)
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO // passwords are only for the page's own fields
             setOnEditorActionListener { _, _, event ->
                 if (event == null || event.action == KeyEvent.ACTION_DOWN) go(text.toString())
                 true
@@ -489,6 +490,8 @@ class MainActivity : Activity() {
     @SuppressLint("SetJavaScriptEnabled")
     private fun setUpWeb() {
         web.setBackgroundColor(BACKGROUND)
+        // The phone's password manager (Google's, if that's the one chosen) fills sign-in pages.
+        web.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_YES
         web.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
