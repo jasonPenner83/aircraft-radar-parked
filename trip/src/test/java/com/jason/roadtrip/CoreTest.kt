@@ -183,6 +183,21 @@ class CoreTest {
         assertFalse(Along.complete("<html>busy</html>"))
     }
 
+    @Test fun photonAnswersReadLikeOverpassOnes() {
+        val r = straight(100.0)
+        val p = r.pointAt(40.0)
+        val els = org.json.JSONArray()
+        with(Along) {
+            els.addPhoton("""{"features":[
+              {"geometry":{"coordinates":[${p.lon},${p.lat}]},"properties":{"osm_type":"N","osm_id":7,"osm_key":"amenity","osm_value":"fuel","name":"Esso"}},
+              {"geometry":{"coordinates":[${p.lon + 1},${p.lat}]},"properties":{"osm_type":"N","osm_id":8,"osm_key":"amenity","osm_value":"fuel","name":"Far"}},
+              {"geometry":{"coordinates":[${p.lon},${p.lat}]},"properties":{"osm_type":"N","osm_id":9,"osm_key":"place","osm_value":"town","name":"Virden"}}]}""")
+        }
+        val f = Along.parse(listOf(JSONObject().put("elements", els).toString()), r)
+        assertEquals(listOf("Esso"), f.pois.map { it.name })
+        assertEquals("Virden", f.towns.single().name)
+    }
+
     @Test fun parsesSearch() {
         val b = """{"features":[{"geometry":{"coordinates":[-104.6,50.45]},"properties":{"name":"Regina","state":"Saskatchewan","country":"Canada"}}]}"""
         val p = Search.parse(b).single()

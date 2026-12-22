@@ -261,33 +261,63 @@ object Along {
         return o.has("elements") && !o.optString("remark").contains("error", true)
     }
 
-    /** Looks the route up in stretches of about 250 km. Returns raw answers, so parsing can be tested. */
+    /**
+     * Looks the route up in stretches of about 250 km. Returns raw answers, so parsing can be tested.
+     * The public Overpass servers are often busy; one that fails is skipped for the rest of the
+     * route, and Photon, which also knows gas stations and towns, covers what's left.
+     */
     fun load(route: Route): List<String> {
         val out = ArrayList<String>()
+        val hosts = HOSTS.toMutableList()
         var a = 0
         while (a < route.pts.size - 1) {
             var b = a + 1
             while (b < route.pts.size - 1 && route.cumKm[b + 1] - route.cumKm[a] < 250) b++
             val body = "data=" + enc(query(Geo.simplify(route.pts.subList(a, b + 1), 0.4)))
-            var last: Exception? = null
-            for (h in HOSTS) {
-                last = try {
-                    val r = Http.post(h, body, "application/x-www-form-urlencoded")
-                    if (complete(r)) {
-                        out += r
-                        null
-                    } else java.io.IOException("the station server is busy")
+            var got: String? = null
+            while (got == null && hosts.isNotEmpty()) {
+                val h = hosts.first()
+                got = try {
+                    val r = String(Http.bytes(h, body.toByteArray(), "application/x-www-form-urlencoded", 35_000))
+                    if (complete(r)) r else throw java.io.IOException("incomplete: ${r.takeLast(300)}")
                 } catch (e: Exception) {
-                    e
+                    android.util.Log.w("RoadTrip", "$h: ${e.message}")
+                    hosts.removeAt(0)
+                    null
                 }
-                if (last == null) break
-                android.util.Log.w("RoadTrip", "$h: ${last.message}")
             }
-            last?.let { throw it }
+            out += got ?: viaPhoton(route, route.cumKm[a], route.cumKm[b])
             a = b
             if (a < route.pts.size - 1) Thread.sleep(1000)
         }
         return out
+    }
+
+    /** The same lookup through Photon: stations and towns around a point every 30 km. */
+    private fun viaPhoton(route: Route, fromKm: Double, toKm: Double): String {
+        val els = JSONArray()
+        var km = fromKm
+        while (km <= toKm) {
+            val p = route.pointAt(km)
+            els.addPhoton(Http.get("https://photon.komoot.io/reverse?lat=${f4(p.lat)}&lon=${f4(p.lon)}&radius=17&limit=40&lang=en" +
+                "&osm_tag=amenity:fuel&osm_tag=highway:services&osm_tag=highway:rest_area" +
+                "&osm_tag=place:city&osm_tag=place:town&osm_tag=place:village"))
+            km += 30
+            Thread.sleep(400)
+        }
+        return JSONObject().put("elements", els).toString()
+    }
+
+    internal fun JSONArray.addPhoton(body: String) {
+        val a = JSONObject(body).getJSONArray("features")
+        for (i in 0 until a.length()) {
+            val f = a.getJSONObject(i)
+            val c = f.getJSONObject("geometry").getJSONArray("coordinates")
+            val p = f.getJSONObject("properties")
+            put(JSONObject().put("type", p.str("osm_type")).put("id", p.optLong("osm_id"))
+                .put("lat", c.getDouble(1)).put("lon", c.getDouble(0))
+                .put("tags", JSONObject().put(p.str("osm_key"), p.str("osm_value")).put("name", p.str("name"))))
+        }
     }
 
     fun parse(bodies: List<String>, route: Route): Found {
@@ -308,6 +338,7 @@ object Along {
                     val name = t.str("name:en").ifEmpty { t.str("name") }
                     if (name.isEmpty()) continue
                     val s = route.snap(p)
+                    if (s.offKm > 9) continue
                     towns += Town(s.km, s.offKm, name, listOf("city", "town", "village").indexOf(place))
                     continue
                 }
@@ -317,6 +348,7 @@ object Along {
                 if (fuel && (t.str("hgv") == "only" || t.str("fuel:octane_87") == "no" ||
                         t.str("name").contains("cardlock", true) || t.str("name").contains("card lock", true))) continue
                 val s = route.snap(p)
+                if (s.offKm > 2.6) continue
                 val name = t.str("brand").ifEmpty { t.str("name") }.ifEmpty { t.str("operator") }
                     .ifEmpty { if (fuel) "Gas station" else "Rest area" }
                 pois += Poi(s.km, s.offKm, p.lat, p.lon, name, fuel, t.str("opening_hours") == "24/7")
