@@ -182,6 +182,27 @@ class Route(val pts: List<LatLon>, val cumKm: DoubleArray, val cumSec: DoubleArr
         return Snap(at, best)
     }
 
+    /**
+     * Where the route first comes past [p] after [fromKm]. Unlike [snap] this isn't fooled by a
+     * route that comes back along the same road.
+     */
+    fun firstPass(p: LatLon, fromKm: Double): Double {
+        var best = Double.MAX_VALUE
+        var at = fromKm
+        for (i in index(fromKm) until pts.size - 1) {
+            val a = pts[i]
+            val b = pts[i + 1]
+            val (d, t) = Geo.toSegment(p.lat, p.lon, a.lat, a.lon, b.lat, b.lon)
+            val km = cumKm[i] + t * (cumKm[i + 1] - cumKm[i])
+            if (km < fromKm) continue
+            if (d < best) {
+                best = d
+                at = km
+            } else if (best < 0.5 && km > at + 3) break
+        }
+        return at
+    }
+
     companion object {
         /** [legSec] lists (first point, last point, seconds); time is spread by distance inside each. */
         fun build(pts: List<LatLon>, legSec: List<Triple<Int, Int, Double>>): Route {

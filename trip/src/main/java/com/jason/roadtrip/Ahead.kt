@@ -7,7 +7,7 @@ import com.jason.roadtrip.core.WxPoint
 
 /** Stops, weather and arrival merged into one list, in the order you'll meet them. */
 object Ahead {
-    enum class Kind { START, FUEL, BREAK, WEATHER, ARRIVE }
+    enum class Kind { START, FUEL, BREAK, STOP, WEATHER, ARRIVE }
 
     class Item(
         val kind: Kind, val km: Double, val time: String, val name: String,
@@ -36,6 +36,13 @@ object Ahead {
             if (s.fuel && s.open24) bits += "open 24 h"
             out += Item(if (s.fuel) Kind.FUEL else Kind.BREAK, s.km, time, name, "$time  $name",
                 "${s.kind}, ${bits.joinToString(", ")}", t.wxNear(s.km)?.at(s.eta), LatLon(s.lat, s.lon))
+        }
+        for (v in t.vias) {
+            if (!v.stop || v.km < e.kmNow) continue
+            val eta = p.etaAt(v.km)
+            val time = e.time(eta, off(v.km))
+            out += Item(Kind.STOP, v.km, time, v.name, "$time  ${v.name}", "Your stop, in ${(v.km - e.kmNow).toInt()} km",
+                t.wxNear(v.km)?.at(eta), LatLon(v.lat, v.lon))
         }
         for ((i, w) in t.wx.withIndex()) {
             if (w.km < e.kmNow || i == t.wx.size - 1) continue
@@ -83,7 +90,7 @@ object Ahead {
     fun forCar(e: TripEngine): List<Item> {
         val a = all(e)
         if (a.isEmpty()) return a
-        val stops = a.filter { it.kind == Kind.FUEL || it.kind == Kind.BREAK }.take(3)
+        val stops = a.filter { it.kind == Kind.FUEL || it.kind == Kind.BREAK || it.kind == Kind.STOP }.take(3)
         val room = 5 - stops.size
         val wx = ArrayList<Item>()
         for (i in a.filter { it.kind == Kind.WEATHER && it.wx!!.risk != Risk.OK }.sortedByDescending { it.wx!!.risk }) {

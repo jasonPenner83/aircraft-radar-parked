@@ -139,6 +139,13 @@ class TripRenderer(private val tiles: TileStore) {
             line(c, t, 0.0, from, w, h, size, 0xFF5A6875.toInt(), 3f)
             line(c, t, from, t.route.totalKm, w, h, size, 0xFF08111A.toInt(), 8.5f)
             for ((a, b, risk) in bands(e)) line(c, t, a, b, w, h, size, Ink.risk(risk), 5f)
+            for (v in t.vias) {
+                if (!v.stop || v.km < from) continue
+                val x = sx(v.lon, size, w)
+                val y = sy(v.lat, size, h)
+                disc(c, x, y, 11f, Ink.PANEL, Ink.TEXT)
+                Icons.pin(c, x, y, 15 * dp, Ink.TEXT, Ink.PANEL)
+            }
             e.plan?.stops?.filter { it.km > from }?.forEach { s ->
                 val x = sx(s.lon, size, w)
                 val y = sy(s.lat, size, h)
@@ -224,6 +231,11 @@ class TripRenderer(private val tiles: TileStore) {
         for ((a, b, risk) in bands(e)) {
             p.color = Ink.risk(risk)
             c.drawLine(x(a), y, x(b), y, p)
+        }
+        for (v in t.vias) {
+            if (!v.stop || v.km <= from) continue
+            disc(c, x(v.km), y, 9f, Ink.PANEL, Ink.TEXT)
+            Icons.pin(c, x(v.km), y, 13 * dp, Ink.TEXT, Ink.PANEL)
         }
         for (s in pl.stops) {
             if (s.km <= from) continue

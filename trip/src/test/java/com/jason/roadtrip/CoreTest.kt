@@ -211,11 +211,74 @@ class CoreTest {
         }!!
         assertEquals(51.4968464, r.place!!.lat, 0.0)
         assertEquals("Banff National Park", r.place!!.name)
-        val d = MapsShare.fromUrl("https://www.google.com/maps/dir/Winnipeg,+MB/Regina,+SK/@50,-100,7z/data=!3m1", null)!!
-        assertEquals("Regina, SK", d.query!!.replace("+", " "))
         assertNotNull(MapsShare.fromUrl("https://maps.google.com/?q=49.89,-97.13", null)!!.place)
         // Link can't be opened: fall back to the name.
         assertEquals("Moose Jaw", MapsShare.read("Moose Jaw\nhttps://maps.app.goo.gl/x") { throw java.io.IOException() }!!.query)
+    }
+
+    private val shared = "https://www.google.com/maps/dir/Winnipeg,+MB/Tim+Hortons,+Brandon,+MB+R7A+1A1/Regina,+SK/@49.9,-101,7z/am=t/" +
+        "data=!3m1!4b1!4m24!4m23!1m10!1m1!1s0x52ea73fbf91a2b11:0x2b2a1afac6b9ca64!2m2!1d-97.1384!2d49.8954" +
+        "!3m4!1m2!1d-98.2920!2d49.9728!3s0x52c1:0x1!1m5!1m1!1s0x52e7:0x2!2m2!1d-99.9501!2d49.8485" +
+        "!1m5!1m1!1s0x531c:0x3!2m2!1d-104.6189!2d50.4452!3e0?g_st=ac"
+
+    @Test fun readsSharedDirections() {
+        // Android shares the written steps first, then the link.
+        val r = MapsShare.read("From Winnipeg\nTo Regina\n1. Head west\n2. Keep left\n3. Arrive\nhttps://maps.app.goo.gl/x") { shared }!!.route!!
+        assertEquals(4, r.size)
+        assertEquals(LatLon(49.8954, -97.1384), r[0].at)
+        assertEquals(LatLon(49.9728, -98.2920), r[1].at)
+        assertEquals(listOf(true, false, true, true), r.map { it.stop })
+        assertEquals("Tim Hortons", MapsShare.shortName(r[2].name))
+        assertEquals(LatLon(50.4452, -104.6189), r[3].at)
+    }
+
+    @Test fun directionsWithoutCoordinatesAreLookedUp() {
+        val r = MapsShare.fromUrl("https://www.google.com/maps/dir//Tim+Hortons,+12+Main+St,+Brandon,+MB+R7A+1A1/50.44,-104.61/@50,-100,7z", null)!!.route!!
+        val asked = ArrayList<String>()
+        val l = MapsShare.locate(r, LatLon(49.9, -97.1)) { q, _ ->
+            asked += q
+            if (q.startsWith("12 Main")) listOf(com.jason.roadtrip.net.Place("x", "", 49.8, -99.9)) else emptyList()
+        }
+        assertEquals(listOf("Tim Hortons, 12 Main St, Brandon, MB", "12 Main St, Brandon, MB"), asked)
+        assertNull(l[0].at)
+        assertEquals(LatLon(49.8, -99.9), l[1].at)
+        assertEquals(LatLon(50.44, -104.61), l[2].at)
+        org.junit.Assert.assertThrows(java.io.IOException::class.java) { MapsShare.locate(r, null) { _, _ -> emptyList() } }
+    }
+
+    @Test fun readsOtherDirectionLinks() {
+        val a = MapsShare.fromUrl("https://www.google.com/maps/dir/?api=1&destination=50.4,-104.6&waypoints=49.8,-99.9%7C49.9,-101.2", null)!!.route!!
+        assertEquals(listOf(null, 49.8, 49.9, 50.4), a.map { it.at?.lat })
+        val b = MapsShare.fromUrl("https://maps.google.com/maps?saddr=Winnipeg&daddr=Brandon,+MB+to:Regina,+SK&dirflg=d", null)!!.route!!
+        assertEquals(listOf("Winnipeg", "Brandon, MB", "Regina, SK"), b.map { it.name })
+        // Nonsense in the undocumented part must not crash or invent places.
+        val c = MapsShare.fromUrl("https://www.google.com/maps/dir/A/B/data=!4m99!1m5!x!2m2!1dfoo", null)!!.route!!
+        assertEquals(listOf(null, null), c.map { it.at })
+    }
+
+    @Test fun outAndBackFindsEachPassInOrder() {
+        val out = (0..300).map { LatLon(50.0 + it * .003, -100.0) }
+        val r = Route.build(out + out.reversed().drop(1), emptyList())
+        val mid = LatLon(50.3, -100.0)
+        val first = r.firstPass(mid, 0.0)
+        assertEquals(33.4, first, .3)
+        assertEquals(r.totalKm - 33.4, r.firstPass(mid, first + 40), .3)
+    }
+
+    @Test fun leavingTheRouteKeepsWhatIsStillAhead() {
+        val v = listOf(Via("Passed", 50.1, -100.0, true, 10.0), Via("", 50.3, -100.0, false, 34.0), Via("Lunch", 50.35, -100.0, true, 39.0), Via("", 51.0, -100.0, false, 111.0))
+        assertEquals(listOf("Lunch", ""), TripEngine.viasAhead(v, 25.0, LatLon(50.22, -100.0)).map { it.name })
+        assertEquals("From Google Maps, by way of Passed, Lunch and 2 route points.", MainActivity.viaText(v))
+        assertNull(MainActivity.viaText(emptyList()))
+    }
+
+    @Test fun ownStopsWinWhenGoogleMapsHasNoRoom() {
+        val own = (1..5).map { it * 100.0 to LatLon(it.toDouble(), 0.0) }
+        val plan = (1..8).map { it * 90.0 to LatLon(-it.toDouble(), 0.0) }
+        val w = MainActivity.waypoints(own, plan)
+        assertEquals(9, w.size)
+        assertTrue(w.containsAll(own.map { it.second }))
+        assertEquals(-1.0, w.first().lat, 0.0)
     }
 
     @Test fun mapsLinkCarriesTheStops() {
@@ -224,7 +287,7 @@ class CoreTest {
     }
 
     @Test fun tripSurvivesSaving() {
-        val t = Fake.trip(now)
+        val t = Fake.trip(now).let { Trip(it.dest, it.departEpoch, it.route, it.pois, it.towns, it.wx, it.wxAt, vias = listOf(Via("Lunch", 49.8, -99.9, true, 205.0))) }
         t.route.limit.fill(Double.NaN, 100, 120)
         val u = TripJson.read(JSONObject(TripJson.write(t).toString()))
         assertEquals(t.route.totalSec, u.route.totalSec, 1.0)
@@ -233,5 +296,7 @@ class CoreTest {
         assertEquals(110.0, u.route.limit[130], 0.0)
         assertEquals(t.wx[9].at(now), u.wx[9].at(now))
         assertEquals(t.pois, u.pois)
+        assertEquals(t.vias, u.vias)
+        assertTrue(TripJson.read(TripJson.write(t).apply { remove("vias") }).vias.isEmpty())
     }
 }

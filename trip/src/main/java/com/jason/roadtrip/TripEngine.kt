@@ -32,6 +32,9 @@ import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.exp
 
+/** A point the driver asked to go through: a [stop] they added, or just a point that shapes the route. */
+data class Via(val name: String, val lat: Double, val lon: Double, val stop: Boolean, val km: Double = 0.0)
+
 /** Everything known about the current trip. Replaced as a whole, so drawing code never sees half a change. */
 class Trip(
     val dest: Place,
@@ -43,11 +46,12 @@ class Trip(
     val wxAt: Long = 0,
     /** What's missing, in plain words, when a service didn't answer. */
     val gaps: List<String> = emptyList(),
+    val vias: List<Via> = emptyList(),
 ) {
     fun copy(
         pois: List<Poi> = this.pois, towns: List<Town> = this.towns, wx: List<WxPoint> = this.wx,
         wxAt: Long = this.wxAt, gaps: List<String> = this.gaps, departEpoch: Long = this.departEpoch,
-    ) = Trip(dest, departEpoch, route, pois, towns, wx, wxAt, gaps)
+    ) = Trip(dest, departEpoch, route, pois, towns, wx, wxAt, gaps, vias)
 
     fun wxNear(km: Double) = wx.minByOrNull { kotlin.math.abs(it.km - km) }
     fun offsetAt(km: Double): Int =
@@ -125,8 +129,8 @@ object TripEngine {
 
     // ---- planning ----
 
-    /** Plans from [from] (or the phone's location) to [dest]. [depart] 0 = leaving now. */
-    fun planTrip(dest: Place, depart: Long = 0, from: LatLon? = null) {
+    /** Plans from [from] (or the phone's location) through [vias] to [dest]. [depart] 0 = leaving now. */
+    fun planTrip(dest: Place, depart: Long = 0, from: LatLon? = null, vias: List<Via> = emptyList()) {
         val start = from ?: here ?: lastKnown()
         if (start == null) {
             error = "Your location isn't known yet. Allow location and try again."
@@ -140,7 +144,12 @@ object TripEngine {
         changed()
         io.execute {
             try {
-                val route = Router.route(start, LatLon(dest.lat, dest.lon))
+                val route = Router.route(listOf(start) + vias.map { LatLon(it.lat, it.lon) } + LatLon(dest.lat, dest.lon))
+                var at = 0.0
+                val placed = vias.map { v ->
+                    at = route.firstPass(LatLon(v.lat, v.lon), at)
+                    v.copy(km = at)
+                }
                 sync(id) {
                     if (!driving) {
                         gainedSec = 0.0
@@ -148,7 +157,7 @@ object TripEngine {
                     }
                     alerted.clear()
                     lastFuelAlertKm = NEVER
-                    trip = Trip(dest, if (depart > 0) depart else now(), route)
+                    trip = Trip(dest, if (depart > 0) depart else now(), route, vias = placed)
                     kmNow = 0.0
                     if (fuelL.isNaN()) fuelL = settings.tankL
                     recents = (listOf(dest) + recents.filter { it.name != dest.name || it.detail != dest.detail }).take(8)
@@ -397,7 +406,9 @@ object TripEngine {
             return
         }
         val r = t.route
+        // Look close by first, so a trip out and back on one road doesn't jump to the way home.
         var s = r.snap(p, kmNow - 1, kmNow + 5)
+        if (s.offKm > 0.3) s = r.snap(p, kmNow - 1, kmNow + 60)
         if (s.offKm > 0.3) s = r.snap(p)
         if (s.offKm < 0.3) {
             val d = s.km - kmNow
@@ -409,7 +420,7 @@ object TripEngine {
             if (now() - offSince > 45 && now() - lastReroute > 180 && busy == null) {
                 lastReroute = now()
                 offSince = 0
-                planTrip(t.dest)
+                planTrip(t.dest, vias = viasAhead(t.vias, kmNow, p))
                 return
             }
         }
@@ -440,6 +451,14 @@ object TripEngine {
         }
         if (now() - t.wxAt > 1800 && now() - lastWxTry > 300 && busy == null) refreshWx()
         changed()
+    }
+
+    /**
+     * What to keep going through after leaving the route: stops not reached yet, and route points far
+     * enough ahead that they don't just pull the truck back to the road it left.
+     */
+    internal fun viasAhead(vias: List<Via>, km: Double, at: LatLon) = vias.filter {
+        it.km > km && Geo.km(at.lat, at.lon, it.lat, it.lon) > (if (it.stop) 2.0 else 30.0)
     }
 
     private fun burn(r: Route, d: Double, kmh: Double, dt: Double) {

@@ -26,6 +26,7 @@ object TripJson {
             .put("shape", Geo.encodePolyline(r.pts))
             .put("sec", JSONArray(r.cumSec.map { Math.round(it * 10) / 10.0 }))
             .put("limits", lim).put("wxAt", t.wxAt).put("gaps", JSONArray(t.gaps))
+            .put("vias", JSONArray(t.vias.map { JSONArray().put(it.name).put(it.lat).put(it.lon).put(it.stop).put(it.km) }))
             .put("pois", JSONArray(t.pois.map {
                 JSONArray().put(it.km).put(it.offKm).put(it.lat).put(it.lon).put(it.name).put(it.fuel).put(it.open24)
             }))
@@ -76,6 +77,10 @@ object TripJson {
             },
             o.getLong("wxAt"),
             o.getJSONArray("gaps").let { a -> a.list { a.getString(it) } },
+            // Trips saved by older versions don't have this.
+            o.optJSONArray("vias")?.let { a ->
+                a.list { i -> a.getJSONArray(i).let { Via(it.getString(0), it.getDouble(1), it.getDouble(2), it.getBoolean(3), it.getDouble(4)) } }
+            } ?: emptyList(),
         )
     }
 }

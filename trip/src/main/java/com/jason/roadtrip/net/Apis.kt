@@ -9,7 +9,6 @@ import com.jason.roadtrip.core.Wx
 import com.jason.roadtrip.core.WxPoint
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.Locale
 
@@ -42,56 +41,25 @@ object Search {
     }
 }
 
-/** Reads the place out of something shared from Google Maps. */
-object MapsShare {
-    private val URL_RE = Regex("https?://\\S+")
-
-    /** A place with coordinates, or a name to search for, or null. */
-    class Result(val place: Place?, val query: String?)
-
-    fun read(text: String, resolve: (String) -> String = Http::resolve): Result? {
-        val link = URL_RE.find(text)?.value
-        val title = text.replace(URL_RE, "").lines().map { it.trim() }.filter { it.isNotEmpty() }
-        val full = link?.let { l -> runCatching { resolve(l) }.getOrDefault(l) }
-        if (full != null) fromUrl(full, title.firstOrNull())?.let { return it }
-        return if (title.isEmpty()) null else Result(null, title.joinToString(", ").take(200))
-    }
-
-    fun fromUrl(url: String, title: String?): Result? {
-        val u = runCatching { URLDecoder.decode(url, "UTF-8") }.getOrDefault(url)
-        // Directions link: the last place named after /dir/ is the destination.
-        val dir = Regex("/maps/dir/([^?]*)").find(u)?.groupValues?.get(1)
-            ?.split("/")?.takeWhile { !it.startsWith("@") && !it.startsWith("data=") }?.lastOrNull { it.isNotBlank() }
-        if (dir != null) return coords(dir)?.let { named(title ?: "Shared place", it) } ?: Result(null, dir.trim())
-        val name = Regex("/maps/place/([^/@?]+)").find(u)?.groupValues?.get(1)?.replace('+', ' ')?.trim()
-        val pin = Regex("!3d(-?\\d+\\.\\d+)!4d(-?\\d+\\.\\d+)").find(u) ?: Regex("/@(-?\\d+\\.\\d+),(-?\\d+\\.\\d+)").find(u)
-        if (pin != null) {
-            return named(title ?: name ?: "Shared place", LatLon(pin.groupValues[1].toDouble(), pin.groupValues[2].toDouble()))
-        }
-        val q = Regex("[?&](?:q|query|destination|daddr)=([^&]+)").find(u)?.groupValues?.get(1)?.replace('+', ' ')
-        if (q != null) return coords(q)?.let { named(title ?: "Shared place", it) } ?: Result(null, q)
-        return name?.let { Result(null, it) }
-    }
-
-    private fun named(n: String, p: LatLon) = Result(Place(n, "From Google Maps", p.lat, p.lon), null)
-
-    private fun coords(s: String): LatLon? =
-        Regex("^\\s*(-?\\d{1,2}(?:\\.\\d+)?),\\s*(-?\\d{1,3}(?:\\.\\d+)?)\\s*$").find(s)
-            ?.let { LatLon(it.groupValues[1].toDouble(), it.groupValues[2].toDouble()) }
-}
-
 /** Routes and speed limits: Valhalla on FOSSGIS's public server, with FOSSGIS's OSRM as the fallback. */
 object Router {
     private const val VALHALLA = "https://valhalla1.openstreetmap.de"
 
-    fun route(from: LatLon, to: LatLon): Route {
+    /** Drives through [pts] in order. */
+    fun route(pts: List<LatLon>): Route {
+        val locs = JSONArray()
+        pts.forEachIndexed { i, p ->
+            val o = JSONObject().put("lat", p.lat).put("lon", p.lon)
+            // Points in between don't split the trip. The radius lets the router pick the right side of
+            // a divided highway; without it, a point on the wrong side means a long loop back.
+            if (i in 1 until pts.size - 1) o.put("type", "via").put("radius", 60)
+            locs.put(o)
+        }
         val req = JSONObject()
             .put("costing", "auto")
             .put("units", "kilometers")
             .put("directions_type", "maneuvers")
-            .put("locations", JSONArray()
-                .put(JSONObject().put("lat", from.lat).put("lon", from.lon))
-                .put(JSONObject().put("lat", to.lat).put("lon", to.lon)))
+            .put("locations", locs)
         val first = try {
             return parseValhalla(Http.post("$VALHALLA/route", req.toString(), "application/json"))
         } catch (e: Exception) {
@@ -100,7 +68,7 @@ object Router {
         try {
             // Valhalla refuses very long routes; OSRM doesn't.
             return parseOsrm(Http.get("https://routing.openstreetmap.de/routed-car/route/v1/driving/" +
-                "${f5(from.lon)},${f5(from.lat)};${f5(to.lon)},${f5(to.lat)}" +
+                pts.joinToString(";") { "${f5(it.lon)},${f5(it.lat)}" } +
                 "?overview=full&geometries=polyline6&annotations=duration"))
         } catch (e: Exception) {
             throw java.io.IOException("No route: ${first.message}; ${e.message}")
@@ -127,9 +95,13 @@ object Router {
     fun parseOsrm(body: String): Route {
         val r = JSONObject(body).getJSONArray("routes").getJSONObject(0)
         val pts = Geo.decodePolyline(r.getString("geometry"))
-        val d = r.getJSONArray("legs").getJSONObject(0).getJSONObject("annotation").getJSONArray("duration")
-        if (d.length() != pts.size - 1) return Route.build(pts, listOf(Triple(0, pts.size - 1, r.getDouble("duration"))))
-        return Route.build(pts, (0 until d.length()).map { Triple(it, it + 1, d.getDouble(it)) })
+        val legs = r.getJSONArray("legs")
+        val d = (0 until legs.length()).flatMap { l ->
+            val a = legs.getJSONObject(l).getJSONObject("annotation").getJSONArray("duration")
+            (0 until a.length()).map { a.getDouble(it) }
+        }
+        if (d.size != pts.size - 1) return Route.build(pts, listOf(Triple(0, pts.size - 1, r.getDouble("duration"))))
+        return Route.build(pts, d.mapIndexed { i, t -> Triple(i, i + 1, t) })
     }
 
     /** Fills in posted limits from the map, a stretch at a time. A stretch that fails stays unknown. */

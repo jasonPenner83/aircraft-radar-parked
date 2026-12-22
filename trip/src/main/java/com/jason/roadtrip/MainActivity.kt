@@ -156,17 +156,40 @@ class MainActivity : Activity() {
     private fun shared(i: Intent?) {
         if (i?.action != Intent.ACTION_SEND) return
         val text = i.getStringExtra(Intent.EXTRA_TEXT) ?: return
-        toast("Reading the shared place")
+        toast("Reading what you shared")
+        val here = TripEngine.here
         io.execute {
-            val r = runCatching { MapsShare.read(text) }.getOrNull()
-            main.post {
-                if (r?.place != null) choose(r.place)
-                else if (r?.query != null) {
-                    search.setText(r.query)
-                    find(r.query)
-                } else toast("Couldn't read that place. Type its name instead.")
+            try {
+                val r = MapsShare.read(text)
+                val route = r?.route?.let { MapsShare.locate(it, here) }
+                main.post {
+                    if (route != null) follow(route)
+                    else if (r?.place != null) choose(r.place)
+                    else if (r?.query != null) {
+                        search.setText(r.query)
+                        find(r.query)
+                    } else toast("Couldn't read that link. Type the place's name instead.")
+                }
+            } catch (e: Exception) {
+                main.post { toast(e.message ?: "Couldn't read that link") }
             }
         }
+    }
+
+    /** Plans along directions shared from Google Maps: same stops, same route points. */
+    private fun follow(route: List<MapsShare.Point>) {
+        val end = route.last()
+        val at = end.at ?: return toast("That link has no destination in it")
+        val start = route.first()
+        val vias = route.subList(1, route.size - 1).mapNotNull { p ->
+            p.at?.let { Via(MapsShare.shortName(p.name), it.lat, it.lon, p.stop) }
+        }
+        val elsewhere = !TripEngine.driving && MapsShare.startsElsewhere(start.at, TripEngine.here)
+        clearSearch()
+        TripEngine.planTrip(
+            Place(MapsShare.shortName(end.name), "From Google Maps", at.lat, at.lon),
+            from = if (elsewhere) start.at else null, vias = vias,
+        )
     }
 
     private fun find(q: String) {
@@ -195,12 +218,16 @@ class MainActivity : Activity() {
         layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(6) }
     }
 
-    private fun choose(p: Place) {
+    private fun clearSearch() {
         hideKeyboard()
         search.setText("")
         search.clearFocus()
         results.removeAllViews()
         map.free = false
+    }
+
+    private fun choose(p: Place) {
+        clearSearch()
         TripEngine.planTrip(p)
     }
 
@@ -229,6 +256,7 @@ class MainActivity : Activity() {
         body.addView(label("${total.toInt()} km, ${e.hm((p.arrival - p.startEpoch).toDouble())} with ${e.hm(p.stopMinutes * 60.0)} of stops. " +
             "About ${p.fuelUsedL.toInt()} L (${e.money(p.fuelUsedL * e.settings.price)}). Traffic isn't included.", 14f, Ink.DIM).pad(0, 4, 0, 12))
 
+        viaText(t.vias)?.let { body.addView(label(it, 14f, Ink.TEXT).pad(0, 0, 0, 12)) }
         body.addView(row(
             if (e.driving) button("End drive", true) { e.endDrive() }
             else button("Start drive", true) { e.startDrive(); DriveService.start(this) },
@@ -254,7 +282,7 @@ class MainActivity : Activity() {
 
     private fun empty() {
         body.addView(label("Plan a trip", 22f, Ink.TEXT, true))
-        body.addView(label("Search for a place above, or in Google Maps open a place, tap Share and pick Plan road trip.", 15f, Ink.DIM).pad(0, 4, 0, 14))
+        body.addView(label("Search for a place above, or plan the route in Google Maps, tap Share and pick Plan road trip.", 15f, Ink.DIM).pad(0, 4, 0, 14))
         for (r in TripEngine.recents) body.addView(placeRow(r))
         val b = button("Check for an app update", false) { update() }
         body.addView(b, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(12) })
@@ -270,7 +298,7 @@ class MainActivity : Activity() {
             val risk = i.wx?.risk ?: Risk.OK
             addView(label(i.detail, 14f, if (i.kind == Ahead.Kind.WEATHER && risk != Risk.OK) Ink.risk(risk) else Ink.DIM))
             // A stop in bad weather is worth a line of its own.
-            if ((i.kind == Ahead.Kind.FUEL || i.kind == Ahead.Kind.BREAK) && i.wx != null)
+            if ((i.kind == Ahead.Kind.FUEL || i.kind == Ahead.Kind.BREAK || i.kind == Ahead.Kind.STOP) && i.wx != null)
                 addView(label("${i.wx.temp}, ${i.wx.label}", 14f, if (risk == Risk.OK) Ink.DIM else Ink.risk(risk)))
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         if (i.nav != null) {
@@ -285,6 +313,7 @@ class MainActivity : Activity() {
             when (i.kind) {
                 Ahead.Kind.FUEL -> Icons.pump(c, s / 2, s / 2, s * .7f, Ink.TEXT, Ink.BG)
                 Ahead.Kind.BREAK -> Icons.cup(c, s / 2, s / 2, s * .7f, Ink.TEXT)
+                Ahead.Kind.STOP -> Icons.pin(c, s / 2, s / 2, s * .85f, Ink.TEXT, Ink.BG)
                 Ahead.Kind.ARRIVE -> Icons.flag(c, s / 2, s / 2, s * .7f, Ink.GREEN)
                 else -> Icons.sky(c, i.wx?.sky ?: Sky.CLOUDY, i.wx?.day ?: true, s / 2, s / 2, s * .9f)
             }
@@ -294,8 +323,10 @@ class MainActivity : Activity() {
     /** Hands the trip to Google Maps with our stops in it, so both apps follow the same road. */
     private fun openMaps() {
         val t = TripEngine.trip ?: return
-        val stops = TripEngine.plan?.stops?.filter { it.km > TripEngine.kmNow && it.real }?.take(9) ?: emptyList()
-        open(mapsUrl(t.dest, stops.map { LatLon(it.lat, it.lon) }))
+        val km = TripEngine.kmNow
+        val own = t.vias.filter { it.km > km }.map { it.km to LatLon(it.lat, it.lon) }
+        val planned = TripEngine.plan?.stops?.filter { it.km > km && it.real }?.map { it.km to LatLon(it.lat, it.lon) } ?: emptyList()
+        open(mapsUrl(t.dest, waypoints(own, planned)))
     }
 
     private fun open(url: String) {
@@ -444,6 +475,21 @@ class MainActivity : Activity() {
     private fun View.pad(l: Int, t: Int, r: Int, b: Int) = apply { setPadding(dp(l), dp(t), dp(r), dp(b)) }
 
     companion object {
+        /** What was carried over from Google Maps, in words. Null for a plain trip. */
+        fun viaText(vias: List<Via>): String? {
+            if (vias.isEmpty()) return null
+            val stops = vias.filter { it.stop }.map { it.name }
+            val pts = vias.size - stops.size
+            val bits = ArrayList<String>()
+            if (stops.isNotEmpty()) bits += stops.joinToString(", ")
+            if (pts > 0) bits += if (pts == 1) "1 route point" else "$pts route points"
+            return "From Google Maps, by way of ${bits.joinToString(" and ")}."
+        }
+
+        /** Google Maps takes nine points at most. The driver's own come first, then planned stops. */
+        fun waypoints(own: List<Pair<Double, LatLon>>, planned: List<Pair<Double, LatLon>>): List<LatLon> =
+            (own + planned).take(9).sortedBy { it.first }.map { it.second }
+
         /** Google Maps' documented directions link. The starting point is left out, so it uses "your location". */
         fun mapsUrl(dest: Place, stops: List<LatLon>): String {
             val w = if (stops.isEmpty()) "" else "&waypoints=" + Uri.encode(stops.joinToString("|") { "${it.lat},${it.lon}" })

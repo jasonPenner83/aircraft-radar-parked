@@ -37,8 +37,13 @@ class LiveTest {
         val dest = Search.find("Calgary", wpg).also { l -> println("SEARCH ${l.take(3)}") }.first()
         var t0 = System.currentTimeMillis()
         fun lap(s: String) { println("LIVE $s ${System.currentTimeMillis() - t0} ms"); t0 = System.currentTimeMillis() }
-        val r = Router.route(wpg, LatLon(dest.lat, dest.lon)); lap("route ${r.totalKm.toInt()} km ${TripEngine.hm(r.totalSec)} ${r.pts.size} pts")
+        val r = Router.route(listOf(wpg, LatLon(dest.lat, dest.lon))); lap("route ${r.totalKm.toInt()} km ${TripEngine.hm(r.totalSec)} ${r.pts.size} pts")
         org.robolectric.shadows.ShadowLog.stream = System.out
+        // Through Yorkton and Saskatoon on the Yellowhead, as if dragged there in Google Maps.
+        val north = listOf(LatLon(51.2139, -102.4628), LatLon(52.1332, -106.6700))
+        val yh = Router.route(listOf(wpg) + north + LatLon(dest.lat, dest.lon)); lap("via north ${yh.totalKm.toInt()} km ${TripEngine.hm(yh.totalSec)}")
+        north.forEach { p -> assertTrue("missed $p", yh.snap(p).offKm < .3) }
+        assertTrue(yh.totalKm in r.totalKm + 20..r.totalKm + 400)
         val raw = Along.load(r); raw.forEach { println("RAW ${it.length} ${it.take(160).replace('\n', ' ')}") }; lap("overpass ${raw.sumOf { it.length }} bytes in ${raw.size}")
         val f = Along.parse(raw, r); lap("parsed ${f.pois.count { it.fuel }} stations, ${f.pois.count { !it.fuel }} rest areas, ${f.towns.size} towns")
         val n = Router.loadLimits(r); lap("limits on $n of ${r.pts.size} points: ${r.limit.filter { !it.isNaN() }.groupingBy { it }.eachCount()}")
