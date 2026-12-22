@@ -38,7 +38,8 @@ On the car screen, **Ahead** lists what's coming; tapping a stop opens it in Goo
 ## Data
 
 All free and keyless, for personal use. Routes and limits: Valhalla and OSRM hosted by FOSSGIS.
-Stations, rest areas, towns: OpenStreetMap through Overpass. Search: Photon by komoot. Weather:
+Stations, rest areas, towns: OpenStreetMap through Overpass, or Photon by komoot when Overpass is busy.
+Search: Photon. Weather:
 Open-Meteo. Map tiles: OpenStreetMap, fetched only for what's on screen and kept 7 days, as their
 [policy](https://operations.osmfoundation.org/policies/tiles/) requires.
 

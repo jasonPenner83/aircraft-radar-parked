@@ -48,10 +48,6 @@ jobs:
           LIVE: "1"
         run: ./gradlew :trip:testDebugUnitTest --tests '*LiveTest*' --console=plain
 
-      - name: TEMP show screens
-        run: |
-          cd trip/build/shots && for f in live-*.png; do echo "B64 $f"; base64 -w 3000 "$f" | sed 's/^/D64 /'; done || true
-
       - name: Check signing key
         run: |
           APK=trip/build/outputs/apk/release/trip-release.apk
