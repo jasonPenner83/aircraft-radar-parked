@@ -10,6 +10,7 @@ import android.os.Looper
 import com.jason.roadtrip.core.Geo
 import com.jason.roadtrip.core.Itinerary
 import com.jason.roadtrip.core.LatLon
+import com.jason.roadtrip.core.Night
 import com.jason.roadtrip.core.Pace
 import com.jason.roadtrip.core.Planner
 import com.jason.roadtrip.core.Poi
@@ -33,7 +34,7 @@ import java.util.concurrent.Executors
 import kotlin.math.exp
 
 /** A point the driver asked to go through: a [stop] they added, or just a point that shapes the route. */
-data class Via(val name: String, val lat: Double, val lon: Double, val stop: Boolean, val km: Double = 0.0)
+data class Via(val name: String, val lat: Double, val lon: Double, val stop: Boolean, val km: Double = 0.0, val night: Boolean = false)
 
 /** Everything known about the current trip. Replaced as a whole, so drawing code never sees half a change. */
 class Trip(
@@ -47,11 +48,13 @@ class Trip(
     /** What's missing, in plain words, when a service didn't answer. */
     val gaps: List<String> = emptyList(),
     val vias: List<Via> = emptyList(),
+    val arriveBy: Long = 0,
 ) {
     fun copy(
         pois: List<Poi> = this.pois, towns: List<Town> = this.towns, wx: List<WxPoint> = this.wx,
         wxAt: Long = this.wxAt, gaps: List<String> = this.gaps, departEpoch: Long = this.departEpoch,
-    ) = Trip(dest, departEpoch, route, pois, towns, wx, wxAt, gaps, vias)
+        vias: List<Via> = this.vias, arriveBy: Long = this.arriveBy,
+    ) = Trip(dest, departEpoch, route, pois, towns, wx, wxAt, gaps, vias, arriveBy)
 
     fun wxNear(km: Double) = wx.minByOrNull { kotlin.math.abs(it.km - km) }
     fun offsetAt(km: Double): Int =
@@ -112,6 +115,7 @@ object TripEngine {
     private var lastFuelAlertKm = NEVER
 
     private const val NEVER = -1e9
+    private const val NIGHT_KM = 15.0
 
     fun init(context: Context) {
         if (::app.isInitialized) return
@@ -130,7 +134,7 @@ object TripEngine {
     // ---- planning ----
 
     /** Plans from [from] (or the phone's location) through [vias] to [dest]. [depart] 0 = leaving now. */
-    fun planTrip(dest: Place, depart: Long = 0, from: LatLon? = null, vias: List<Via> = emptyList()) {
+    fun planTrip(dest: Place, depart: Long = 0, from: LatLon? = null, vias: List<Via> = emptyList(), arriveBy: Long = 0) {
         val start = from ?: here ?: lastKnown()
         if (start == null) {
             error = "Your location isn't known yet. Allow location and try again."
@@ -157,7 +161,7 @@ object TripEngine {
                     }
                     alerted.clear()
                     lastFuelAlertKm = NEVER
-                    trip = Trip(dest, if (depart > 0) depart else now(), route, vias = placed)
+                    trip = Trip(dest, if (depart > 0) depart else now(), route, vias = placed, arriveBy = arriveBy)
                     kmNow = 0.0
                     if (fuelL.isNaN()) fuelL = settings.tankL
                     recents = (listOf(dest) + recents.filter { it.name != dest.name || it.detail != dest.detail }).take(8)
@@ -257,7 +261,8 @@ object TripEngine {
         val t = trip ?: return
         val start = if (driving) now() else maxOf(t.departEpoch, now())
         val fuel = if (fuelL.isNaN()) settings.tankL else fuelL
-        plan = Planner.plan(t.route, t.pois, t.towns, kmNow, start, fuel, sinceBreakSec, settings)
+        plan = Planner.plan(t.route, t.pois, t.towns, kmNow, start, fuel, sinceBreakSec, settings,
+            nights(t), t.arriveBy)
         lastPlan = now()
     }
 
@@ -284,10 +289,52 @@ object TripEngine {
         replan()
         save()
         changed()
-        val t = trip ?: return
-        // The saved forecast may not reach the new arrival time.
-        if (t.wx.lastOrNull()?.at(plan?.arrival ?: 0) == null) refreshWx()
+        coverWx()
     }
+
+    /** The saved forecast may not reach a new arrival time. */
+    private fun coverWx() {
+        val t = trip ?: return
+        if (t.wx.isNotEmpty() && t.wx.last().at(plan?.arrival ?: 0) == null) refreshWx()
+    }
+
+    /** Sets when to be at the destination; 0 clears it. */
+    fun setArriveBy(epoch: Long) {
+        trip = trip?.copy(arriveBy = epoch)
+        replan()
+        save()
+        changed()
+        coverWx()
+    }
+
+    /** Turns sleeping at one of the driver's stops on or off. */
+    fun setNight(at: LatLon, night: Boolean) {
+        trip = trip?.let { t -> t.copy(vias = t.vias.map { if (it.lat == at.lat && it.lon == at.lon) it.copy(night = night) else it }) }
+        replan()
+        save()
+        changed()
+        coverWx()
+    }
+
+    /** Adds a stop where it lengthens the trip least, and plans the route again. */
+    fun addStop(p: Place, night: Boolean = false) {
+        val t = trip ?: return
+        val from = here ?: t.route.pts.first()
+        val left = t.vias.filter { it.km > kmNow }
+        val line = listOf(from) + left.map { LatLon(it.lat, it.lon) } + LatLon(t.dest.lat, t.dest.lon)
+        val new = LatLon(p.lat, p.lon)
+        val i = (0 until line.size - 1).minByOrNull { Geo.km(line[it], new) + Geo.km(new, line[it + 1]) - Geo.km(line[it], line[it + 1]) } ?: 0
+        change(t, left.toMutableList().apply { add(i, Via(p.name, p.lat, p.lon, true, night = night)) })
+    }
+
+    fun removeStop(at: LatLon) {
+        val t = trip ?: return
+        change(t, t.vias.filter { it.km > kmNow && !(it.lat == at.lat && it.lon == at.lon) })
+    }
+
+    private fun change(t: Trip, vias: List<Via>) =
+        // A trip planned from somewhere else keeps its own starting point until the drive begins.
+        planTrip(t.dest, t.departEpoch, if (driving || kmNow > 0) null else t.route.pts.first(), vias, t.arriveBy)
 
     fun fuelPct(): Double? = if (fuelL.isNaN()) null else fuelL / settings.tankL * 100
 
@@ -314,6 +361,8 @@ object TripEngine {
     fun startDrive() {
         if (trip == null) return
         driving = true
+        // Setting off from the overnight stop: that night is done.
+        trip = trip?.let { t -> t.copy(vias = t.vias.map { if (it.night && it.km < kmNow + NIGHT_KM) it.copy(night = false) else it }) }
         sinceBreakSec = 0.0
         lastBreakAlert = NEVER
         gainedSec = 0.0
@@ -420,7 +469,7 @@ object TripEngine {
             if (now() - offSince > 45 && now() - lastReroute > 180 && busy == null) {
                 lastReroute = now()
                 offSince = 0
-                planTrip(t.dest, vias = viasAhead(t.vias, kmNow, p))
+                planTrip(t.dest, vias = viasAhead(t.vias, kmNow, p), arriveBy = t.arriveBy)
                 return
             }
         }
@@ -433,6 +482,22 @@ object TripEngine {
                     sinceBreakSec = 0.0
                     lastBreakAlert = NEVER
                 }
+                // Parked for the night: stop following, so the phone isn't running GPS until morning.
+                val bed = t.vias.firstOrNull { it.night && kotlin.math.abs(it.km - kmNow) < NIGHT_KM }
+                if (bed != null && stoppedSec >= 5400) {
+                    // Counted from when the truck parked, so the morning doesn't slip as the evening goes on.
+                    val go = Planner.plan(
+                        r, t.pois, t.towns, kmNow, now() - stoppedSec.toLong(), fuelL, 0.0, settings, nights(t), t.arriveBy,
+                    ).stops.firstOrNull { it.night }?.let { it.eta + it.minutes * 60L } ?: 0
+                    trip = t.copy(
+                        departEpoch = maxOf(go, now()),
+                        vias = t.vias.map { if (it === bed) it.copy(night = false) else it },
+                    )
+                    stoppedSec = 0.0
+                    replan()
+                    endDrive()
+                    return
+                }
             } else {
                 stoppedSec = 0.0
                 sinceBreakSec += dt
@@ -443,7 +508,7 @@ object TripEngine {
             endDrive()
             return
         }
-        pace = if (kmh > 60) Pace.of(r, kmNow, speed, r.limitAt(kmNow), fuelL, settings) else null
+        pace = if (kmh > 60) Pace.of(r, kmNow, speed, r.limitAt(kmNow), fuelL, settings, dayEnd()) else null
         if (now() - lastPlan >= 20) {
             replan()
             checkAlerts()
@@ -458,7 +523,7 @@ object TripEngine {
      * enough ahead that they don't just pull the truck back to the road it left.
      */
     internal fun viasAhead(vias: List<Via>, km: Double, at: LatLon) = vias.filter {
-        it.km > km && Geo.km(at.lat, at.lon, it.lat, it.lon) > (if (it.stop) 2.0 else 30.0)
+        it.km > km && (it.night || Geo.km(at.lat, at.lon, it.lat, it.lon) > (if (it.stop) 2.0 else 30.0))
     }
 
     private fun burn(r: Route, d: Double, kmh: Double, dt: Double) {
@@ -470,6 +535,15 @@ object TripEngine {
             burnedL += d * (settings.per100At(v) - settings.per100At(lim)) / 100
         }
     }
+
+    /** Nights still to come. Parking a little past the exact spot still counts as being there. */
+    private fun nights(t: Trip) = t.vias.filter { it.night }.map {
+        val km = if (it.km <= kmNow && kmNow - it.km < NIGHT_KM) kmNow + 0.05 else it.km
+        Night(km, it.name, it.lat, it.lon, t.offsetAt(it.km))
+    }
+
+    /** Where today's driving ends: the next night, or the destination. */
+    fun dayEnd() = plan?.stops?.firstOrNull { it.night && it.km > kmNow }?.km ?: trip?.route?.totalKm ?: 0.0
 
     fun refreshWx() {
         val id = job
@@ -559,8 +633,9 @@ object TripEngine {
             val l = JSONObject(prefs.getString("live", null) ?: return@runCatching)
             l.getDouble("fuel").let { if (it >= 0) fuelL = it }
             // Pick a drive back up only if it was running recently.
-            if (trip != null && now() - l.getLong("at") < 6 * 3600) {
-                driving = l.getBoolean("driving")
+            val age = now() - l.getLong("at")
+            if (trip != null && age < 48 * 3600) {
+                driving = l.getBoolean("driving") && age < 6 * 3600
                 kmNow = l.getDouble("km")
                 sinceBreakSec = l.getDouble("since")
                 gainedSec = l.optDouble("gained", 0.0)
@@ -586,7 +661,7 @@ object TripEngine {
         gainedSec = 0.0
         burnedL = 0.0
         replan()
-        pace = t?.let { Pace.of(it.route, km, kmh, it.route.limitAt(km), fuel, s) }
+        pace = t?.let { Pace.of(it.route, km, kmh, it.route.limitAt(km), fuel, s, dayEnd()) }
         changed()
     }
 

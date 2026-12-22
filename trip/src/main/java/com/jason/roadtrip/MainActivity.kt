@@ -59,6 +59,8 @@ class MainActivity : Activity() {
     private lateinit var body: LinearLayout
     private var shown = false
     private var lastKey = ""
+    /** Set while the search box is picking a stop instead of a destination. */
+    private var addingStop = false
     private val changed: () -> Unit = { refresh() }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -220,6 +222,8 @@ class MainActivity : Activity() {
 
     private fun clearSearch() {
         hideKeyboard()
+        addingStop = false
+        search.hint = "Where to?"
         search.setText("")
         search.clearFocus()
         results.removeAllViews()
@@ -227,6 +231,13 @@ class MainActivity : Activity() {
     }
 
     private fun choose(p: Place) {
+        if (addingStop && TripEngine.trip != null) {
+            clearSearch()
+            AlertDialog.Builder(this).setTitle(p.name)
+                .setItems(arrayOf("Pass through or stop briefly", "Sleep here overnight")) { _, w -> TripEngine.addStop(p, w == 1) }
+                .show()
+            return
+        }
         clearSearch()
         TripEngine.planTrip(p)
     }
@@ -253,7 +264,10 @@ class MainActivity : Activity() {
         val total = t.route.totalKm - e.kmNow
         body.addView(label(t.dest.name, 24f, Ink.TEXT, true))
         body.addView(label("Arrive ${e.time(p.arrival, t.offsetAt(t.route.totalKm))}", 18f, Ink.TEXT).pad(0, 2, 0, 0))
-        body.addView(label("${total.toInt()} km, ${e.hm((p.arrival - p.startEpoch).toDouble())} with ${e.hm(p.stopMinutes * 60.0)} of stops. " +
+        val nights = p.stops.filter { it.night }
+        val road = (p.arrival - p.startEpoch - nights.sumOf { it.minutes * 60L }).toDouble()
+        val sleep = if (nights.isEmpty()) "" else " and ${if (nights.size == 1) "a night" else "${nights.size} nights"} on the way"
+        body.addView(label("${total.toInt()} km, ${e.hm(road)} with ${e.hm(p.stopMinutes * 60.0)} of stops$sleep. " +
             "About ${p.fuelUsedL.toInt()} L (${e.money(p.fuelUsedL * e.settings.price)}). Traffic isn't included.", 14f, Ink.DIM).pad(0, 4, 0, 12))
 
         viaText(t.vias)?.let { body.addView(label(it, 14f, Ink.TEXT).pad(0, 0, 0, 12)) }
@@ -269,7 +283,16 @@ class MainActivity : Activity() {
         body.addView(row(
             button(if (e.wxNow) "Weather: right now" else "Weather: as you drive", false) { e.toggleWx() },
             button("Clear trip", false) { e.clearTrip() },
+        ).pad(0, 8, 0, 0))
+        body.addView(row(
+            button("Add a stop", false) { startAddingStop() },
+            button(if (t.arriveBy > 0) "By ${e.time(t.arriveBy, t.offsetAt(t.route.totalKm))}" else "Arrive by…", false) { arriveDialog() },
         ).pad(0, 8, 0, 14))
+        Ahead.spareText(p)?.let { spare ->
+            val leave = p.leaveBy?.takeIf { !e.driving && it > e.now() }
+                ?.let { " Leave by ${e.time(it, t.offsetAt(e.kmNow))} to keep half an hour in hand." } ?: ""
+            body.addView(note("$spare.$leave", if ((p.spare ?: 0) < 0) Ink.RED else Ink.GREEN))
+        }
 
         if (e.gainedSec > 30) body.addView(note("Driving over the limit has gained ${e.hm(e.gainedSec)} so far and burned " +
             "${e.money(e.burnedL * e.settings.price)} of extra fuel.", Ink.AMBER))
@@ -303,7 +326,9 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         if (i.nav != null) {
             background = ripple(null)
-            setOnClickListener { open("https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=${i.nav.lat},${i.nav.lon}") }
+            val go = { open("https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=${i.nav.lat},${i.nav.lon}") }
+            val own = i.kind == Ahead.Kind.STOP || i.kind == Ahead.Kind.NIGHT
+            setOnClickListener { if (own) stopDialog(i, go) else go() }
         }
     }
 
@@ -313,6 +338,7 @@ class MainActivity : Activity() {
             when (i.kind) {
                 Ahead.Kind.FUEL -> Icons.pump(c, s / 2, s / 2, s * .7f, Ink.TEXT, Ink.BG)
                 Ahead.Kind.BREAK -> Icons.cup(c, s / 2, s / 2, s * .7f, Ink.TEXT)
+                Ahead.Kind.NIGHT -> Icons.bed(c, s / 2, s / 2, s * .75f, Ink.TEXT)
                 Ahead.Kind.STOP -> Icons.pin(c, s / 2, s / 2, s * .85f, Ink.TEXT, Ink.BG)
                 Ahead.Kind.ARRIVE -> Icons.flag(c, s / 2, s / 2, s * .7f, Ink.GREEN)
                 else -> Icons.sky(c, i.wx?.sky ?: Sky.CLOUDY, i.wx?.day ?: true, s / 2, s / 2, s * .9f)
@@ -358,6 +384,41 @@ class MainActivity : Activity() {
                         datePicker.maxDate = System.currentTimeMillis() + 14 * 86_400_000L
                     }.show()
                 }
+            }.show()
+    }
+
+    private fun startAddingStop() {
+        addingStop = true
+        search.hint = "Where do you want to stop?"
+        search.requestFocus()
+        getSystemService(InputMethodManager::class.java).showSoftInput(search, 0)
+    }
+
+    private fun stopDialog(i: Ahead.Item, go: () -> Unit) {
+        val at = i.nav ?: return
+        val night = i.kind == Ahead.Kind.NIGHT
+        AlertDialog.Builder(this).setTitle(i.name)
+            .setItems(arrayOf("Navigate there", if (night) "Don't sleep here" else "Sleep here overnight", "Remove this stop")) { _, w ->
+                when (w) {
+                    0 -> go()
+                    1 -> TripEngine.setNight(at, !night)
+                    else -> TripEngine.removeStop(at)
+                }
+            }.show()
+    }
+
+    /** The time picked is local time at the destination. */
+    private fun arriveDialog() {
+        val t = TripEngine.trip ?: return
+        val zone = java.time.ZoneOffset.ofTotalSeconds(t.offsetAt(t.route.totalKm))
+        val at = java.time.Instant.ofEpochSecond(if (t.arriveBy > 0) t.arriveBy else TripEngine.plan?.arrival ?: TripEngine.now()).atOffset(zone)
+        AlertDialog.Builder(this).setTitle("Be in ${t.dest.name} by")
+            .setItems(arrayOf("Pick a day and time (${t.dest.name} time)", "No set time")) { _, w ->
+                if (w == 1) TripEngine.setArriveBy(0) else DatePickerDialog(this, { _, y, m, d ->
+                    TimePickerDialog(this, { _, h, min ->
+                        TripEngine.setArriveBy(java.time.LocalDateTime.of(y, m + 1, d, h, min).toEpochSecond(zone))
+                    }, at.hour, at.minute, false).show()
+                }, at.year, at.monthValue - 1, at.dayOfMonth).show()
             }.show()
     }
 
@@ -483,7 +544,7 @@ class MainActivity : Activity() {
             val bits = ArrayList<String>()
             if (stops.isNotEmpty()) bits += stops.joinToString(", ")
             if (pts > 0) bits += if (pts == 1) "1 route point" else "$pts route points"
-            return "From Google Maps, by way of ${bits.joinToString(" and ")}."
+            return "By way of ${bits.joinToString(" and ")}."
         }
 
         /** Google Maps takes nine points at most. The driver's own come first, then planned stops. */

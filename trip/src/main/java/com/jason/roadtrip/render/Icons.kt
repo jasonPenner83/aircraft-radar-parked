@@ -141,6 +141,17 @@ object Icons {
         c.drawLine(cx - s * .36f, cy + s * .4f, cx + s * .2f, cy + s * .4f, p)
     }
 
+    fun bed(c: Canvas, cx: Float, cy: Float, s: Float, color: Int) {
+        stroke(color, s * .1f)
+        c.drawLine(cx - s * .4f, cy - s * .3f, cx - s * .4f, cy + s * .34f, p)
+        c.drawLine(cx + s * .4f, cy + s * .02f, cx + s * .4f, cy + s * .34f, p)
+        c.drawLine(cx - s * .4f, cy + s * .16f, cx + s * .4f, cy + s * .16f, p)
+        fill(color)
+        c.drawCircle(cx - s * .22f, cy - s * .05f, s * .11f, p)
+        r.set(cx - s * .06f, cy - s * .16f, cx + s * .42f, cy + s * .12f)
+        c.drawRoundRect(r, s * .1f, s * .1f, p)
+    }
+
     fun pin(c: Canvas, cx: Float, cy: Float, s: Float, color: Int, hole: Int) {
         fill(color)
         path.reset()

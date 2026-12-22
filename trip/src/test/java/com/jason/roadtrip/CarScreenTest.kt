@@ -75,6 +75,11 @@ class CarScreenTest {
         }
         TripEngine.setForTest(t, Settings(), 87.0, 0.0, false, t.route.pointAt(0.0), Double.NaN)
         snap("phone")
+        val v = t.route.pointAt(290.0)
+        TripEngine.setForTest(Trip(t.dest, t.departEpoch, t.route, t.pois, t.towns, t.wx, t.wxAt, vias = listOf(Via("Virden", v.lat, v.lon, true, 290.0, night = true)),
+            arriveBy = now + 26 * 3600), Settings(), 87.0, 0.0, false, t.route.pointAt(0.0), Double.NaN)
+        snap("phone-night")
+        shot("night")
         TripEngine.setForTest(null, Settings(), 87.0, 0.0, false, null, Double.NaN)
         snap("phone-empty")
     }
@@ -138,6 +143,38 @@ class CarScreenTest {
         assertTrue("nagging: $a", a.size <= 6)
         assertTrue(TripEngine.fuelPct()!! > 20)
         assertTrue(TripEngine.gainedSec > 60)
+    }
+
+    @Test fun parkingForTheNightPausesTheDriveAndMorningCarriesOn() {
+        // 11:30 PM local: the wait runs past 1 AM, which must not push the start to the next day.
+        val off = Fake.trip(now).offsetAt(290.0)
+        val base = Math.floorDiv(now + off, 86400L) * 86400 - off + 23 * 3600 + 1800
+        TripEngine.wallClock = { base }
+        val f = Fake.trip(base)
+        val r = f.route
+        val at = r.pointAt(290.0)
+        val hotel = r.pointAt(291.0) // parked a little past the spot
+        val t = Trip(f.dest, f.departEpoch, r, f.pois, f.towns, f.wx, f.wxAt, vias = listOf(Via("Virden", at.lat, at.lon, true, 290.0, night = true)))
+        TripEngine.setForTest(t, Settings(), 60.0, 288.0, true, r.pointAt(288.0), 60.0)
+        val go = TripEngine.plan!!.stops.single { it.night }.let { it.eta + it.minutes * 60L }
+        var i = 0
+        while (TripEngine.driving && i < 400) {
+            i++
+            TripEngine.wallClock = { base + i * 25L }
+            TripEngine.onFix(Location("gps").apply {
+                latitude = hotel.lat; longitude = hotel.lon; speed = 0f
+                elapsedRealtimeNanos = 9_000_000_000_000_000L + i * 25_000_000_000L
+            })
+        }
+        TripEngine.wallClock = { System.currentTimeMillis() / 1000 }
+        assertFalse(TripEngine.driving)
+        assertTrue("paused after ${i * 25 / 60} min", i * 25 in 5300..5600)
+        assertEquals(291.0, TripEngine.kmNow, .5)
+        assertTrue(Math.abs(TripEngine.trip!!.departEpoch - go) < 700)
+        assertTrue(TripEngine.plan!!.stops.none { it.night })
+        TripEngine.startDrive()
+        assertEquals(291.0, TripEngine.kmNow, .5)
+        TripEngine.endDrive()
     }
 
     @Test fun skippingStopsKeepsWarningWithoutNagging() {

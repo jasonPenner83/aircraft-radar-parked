@@ -22,7 +22,7 @@ data class Pace(
         /** Below this posted limit the stretch is in town, where speed is set by traffic. */
         private const val HIGHWAY = 80.0
 
-        fun of(route: Route, fromKm: Double, kmh: Double, limitKmh: Double, fuelL: Double, s: Settings): Pace? {
+        fun of(route: Route, fromKm: Double, kmh: Double, limitKmh: Double, fuelL: Double, s: Settings, toKm: Double = route.totalKm): Pace? {
             if (limitKmh.isNaN() || limitKmh < HIGHWAY) return null
             var over = kmh - limitKmh
             val whatIf = over < 3
@@ -36,8 +36,8 @@ data class Pace(
             var fast = 0.0
             var i = route.index(fromKm)
             var a = fromKm
-            while (i < route.pts.size - 1) {
-                val b = route.cumKm[i + 1]
+            while (i < route.pts.size - 1 && a < toKm) {
+                val b = minOf(route.cumKm[i + 1], toKm)
                 val d = b - a
                 if (d > 0) {
                     val l = route.limit[i]

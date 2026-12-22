@@ -32,6 +32,7 @@ class AheadScreen(ctx: CarContext) : Screen(ctx) {
                     Ahead.Kind.FUEL -> R.drawable.ic_fuel
                     Ahead.Kind.BREAK -> R.drawable.ic_cup
                     Ahead.Kind.STOP -> R.drawable.ic_pin
+                    Ahead.Kind.NIGHT -> R.drawable.ic_bed
                     Ahead.Kind.ARRIVE -> R.drawable.ic_flag
                     else -> R.drawable.ic_cloud
                 }), Row.IMAGE_TYPE_ICON)

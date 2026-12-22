@@ -12,6 +12,9 @@ It's a Car App Library app in the navigation category, so unlike the parked apps
 - **Arrival**: time in the destination's own time zone, conditions then, and the 12 hours after.
 - **Stops**: fuel planned from tank size, fuel use and what's in the tank, always above a reserve;
   breaks on a set interval, combined with fuel when they fall close together.
+- **Nights and deadlines**: mark a stop as overnight and set when you need to arrive. The last
+  morning's start is worked back from that time with half an hour in hand (10 AM at the latest), and
+  the plan shows how much time is to spare. Without a night on the way it shows when to leave.
 - **Pace meter**: speed against the posted limit, and what the extra speed buys over the rest of the
   drive: minutes saved, fuel cost, and whether it forces another fuel stop.
 - **Reminders** for fuel, breaks and bad weather ahead pop up over whatever is on the car screen.
@@ -19,9 +22,15 @@ It's a Car App Library app in the navigation category, so unlike the parked apps
 ## Use
 
 1. On the phone, search for a place, or in Google Maps open a place, tap Share and pick **Plan road trip**.
+   Directions work too: share them from Google Maps and their stops and dragged points come along. The
+   road between those points is worked out again here, so drag the route where you care which way it goes.
+   Google doesn't document that link format.
+   Or use **Add a stop**; tap a stop of yours to sleep there, navigate to it or remove it.
 2. Check **Fuel** and **Leave**, and set the truck's numbers once under **Settings**.
 3. Tap **Start drive**, then **Open in Google Maps** to get turn-by-turn with the same stops.
 4. Tap the fuel button on the car screen (or **Filled up** on the phone) after filling.
+
+Parked for an hour and a half at an overnight stop, the drive pauses itself. Tap **Start drive** in the morning.
 
 On the car screen, **Ahead** lists what's coming; tapping a stop opens it in Google Maps.
 

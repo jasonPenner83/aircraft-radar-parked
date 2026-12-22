@@ -140,7 +140,7 @@ class TripRenderer(private val tiles: TileStore) {
             line(c, t, from, t.route.totalKm, w, h, size, 0xFF08111A.toInt(), 8.5f)
             for ((a, b, risk) in bands(e)) line(c, t, a, b, w, h, size, Ink.risk(risk), 5f)
             for (v in t.vias) {
-                if (!v.stop || v.km < from) continue
+                if (!v.stop || v.night || v.km < from) continue
                 val x = sx(v.lon, size, w)
                 val y = sy(v.lat, size, h)
                 disc(c, x, y, 11f, Ink.PANEL, Ink.TEXT)
@@ -150,7 +150,7 @@ class TripRenderer(private val tiles: TileStore) {
                 val x = sx(s.lon, size, w)
                 val y = sy(s.lat, size, h)
                 disc(c, x, y, 11f, Ink.PANEL, Ink.TEXT)
-                if (s.fuel) Icons.pump(c, x, y, 13 * dp, Ink.TEXT, Ink.PANEL) else Icons.cup(c, x, y, 13 * dp, Ink.TEXT)
+                if (s.night) Icons.bed(c, x, y, 14 * dp, Ink.TEXT) else if (s.fuel) Icons.pump(c, x, y, 13 * dp, Ink.TEXT, Ink.PANEL) else Icons.cup(c, x, y, 13 * dp, Ink.TEXT)
             }
             val x = sx(t.dest.lon, size, w)
             val y = sy(t.dest.lat, size, h)
@@ -233,14 +233,14 @@ class TripRenderer(private val tiles: TileStore) {
             c.drawLine(x(a), y, x(b), y, p)
         }
         for (v in t.vias) {
-            if (!v.stop || v.km <= from) continue
+            if (!v.stop || v.night || v.km <= from) continue
             disc(c, x(v.km), y, 9f, Ink.PANEL, Ink.TEXT)
             Icons.pin(c, x(v.km), y, 13 * dp, Ink.TEXT, Ink.PANEL)
         }
         for (s in pl.stops) {
             if (s.km <= from) continue
             disc(c, x(s.km), y, 9f, Ink.PANEL, Ink.TEXT)
-            if (s.fuel) Icons.pump(c, x(s.km), y, 11 * dp, Ink.TEXT, Ink.PANEL) else Icons.cup(c, x(s.km), y, 11 * dp, Ink.TEXT)
+            if (s.night) Icons.bed(c, x(s.km), y, 12 * dp, Ink.TEXT) else if (s.fuel) Icons.pump(c, x(s.km), y, 11 * dp, Ink.TEXT, Ink.PANEL) else Icons.cup(c, x(s.km), y, 11 * dp, Ink.TEXT)
         }
         disc(c, x0, y, 5f, Ink.ROUTE, 0xFFFFFFFF.toInt())
         disc(c, x1, y, 9f, Ink.TEXT, Ink.BG)
@@ -384,11 +384,15 @@ class TripRenderer(private val tiles: TileStore) {
         val t = e.trip ?: return
         val pl = e.plan ?: return
         panel(c, box)
-        val w = t.wx.lastOrNull()
-        val at = pl.arrival
+        // On a trip with a night in it, tonight's stop is the arrival that matters.
+        val bed = pl.stops.firstOrNull { it.night && it.km > e.kmNow }
+        val km = bed?.km ?: t.route.totalKm
+        val w = if (bed != null) t.wxNear(km) else t.wx.lastOrNull()
+        val at = bed?.eta ?: pl.arrival
         val wx = w?.at(at)
         text(17f, Ink.TEXT, true)
-        val a = "${t.dest.name}  ${e.time(at, t.offsetAt(t.route.totalKm))}"
+        val spare = if (bed == null) com.jason.roadtrip.Ahead.spareText(pl)?.let { "  ($it)" } ?: "" else ""
+        val a = "${bed?.name ?: t.dest.name}  ${e.time(at, t.offsetAt(km))}$spare"
         val room = box.width() - (if (wx != null) 220 else 20) * dp
         fitText(a, room)
         c.drawText(a, box.left + 10 * dp, box.centerY() + 6 * dp, p)

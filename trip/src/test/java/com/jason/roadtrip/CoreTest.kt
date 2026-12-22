@@ -2,6 +2,7 @@ package com.jason.roadtrip
 
 import com.jason.roadtrip.core.Geo
 import com.jason.roadtrip.core.LatLon
+import com.jason.roadtrip.core.Night
 import com.jason.roadtrip.core.Pace
 import com.jason.roadtrip.core.Planner
 import com.jason.roadtrip.core.Risk
@@ -268,8 +269,42 @@ class CoreTest {
     @Test fun leavingTheRouteKeepsWhatIsStillAhead() {
         val v = listOf(Via("Passed", 50.1, -100.0, true, 10.0), Via("", 50.3, -100.0, false, 34.0), Via("Lunch", 50.35, -100.0, true, 39.0), Via("", 51.0, -100.0, false, 111.0))
         assertEquals(listOf("Lunch", ""), TripEngine.viasAhead(v, 25.0, LatLon(50.22, -100.0)).map { it.name })
-        assertEquals("From Google Maps, by way of Passed, Lunch and 2 route points.", MainActivity.viaText(v))
+        assertEquals("By way of Passed, Lunch and 2 route points.", MainActivity.viaText(v))
         assertNull(MainActivity.viaText(emptyList()))
+    }
+
+    @Test fun aNightIsPlannedBackFromTheDeadline() {
+        val r = straight(1300.0)
+        val pois = (1..25).map { Fake.poi(r, it * 50.0, "S$it") }
+        val off = -6 * 3600
+        val start = java.time.LocalDateTime.of(2026, 12, 28, 9, 0).toEpochSecond(java.time.ZoneOffset.ofTotalSeconds(off))
+        val by = start + 30 * 3600 // 3 PM the next day
+        val p = Planner.plan(r, pois, emptyList(), 0.0, start, 87.0, 0.0, s, listOf(Night(780.0, "Saskatoon", 52.0, -106.0, off)), by)
+        val bed = p.stops.single { it.night }
+        assertTrue(p.spare!! in 1700..1900)
+        assertEquals(by - 1800, p.arrival, 61)
+        val go = java.time.Instant.ofEpochSecond(bed.eta + bed.minutes * 60L).atOffset(java.time.ZoneOffset.ofTotalSeconds(off))
+        assertEquals(29, go.dayOfMonth)
+        assertTrue("$go", go.hour in 7..10)
+        assertNull(p.leaveBy)
+        assertTrue(p.warnings.toString(), p.warnings.isEmpty())
+        assertTrue(p.stopMinutes < 200)
+        // Driving hours restart after the night, so there's no break right outside Saskatoon.
+        assertTrue(p.stops.none { it.rest && !it.night && it.km > 780 && it.km < 860 })
+        // Without a deadline: 8 AM.
+        val q = Planner.plan(r, pois, emptyList(), 0.0, start, 87.0, 0.0, s, listOf(Night(780.0, "Saskatoon", 52.0, -106.0, off)))
+        val b = q.stops.single { it.night }
+        assertEquals(8 * 3600L, Math.floorMod(b.eta + b.minutes * 60L + off, 86400L), 60)
+        // A deadline that leaves no night says so.
+        val late = Planner.plan(r, pois, emptyList(), 0.0, start, 87.0, 0.0, s, listOf(Night(780.0, "Saskatoon", 52.0, -106.0, off)), start + 14 * 3600)
+        assertTrue(late.warnings.any { it.contains("no time to sleep") })
+        assertTrue(late.spare!! < 0)
+    }
+
+    @Test fun leaveByWorksBackFromTheDeadline() {
+        val p = Planner.plan(straight(150.0), emptyList(), emptyList(), 0.0, now, 87.0, 0.0, s, arriveBy = now + 4 * 3600)
+        assertEquals(now + 4 * 3600 - 1800 - 5400, p.leaveBy!!, 2)
+        assertEquals(9000L, p.spare!!, 2)
     }
 
     @Test fun ownStopsWinWhenGoogleMapsHasNoRoom() {
@@ -287,7 +322,7 @@ class CoreTest {
     }
 
     @Test fun tripSurvivesSaving() {
-        val t = Fake.trip(now).let { Trip(it.dest, it.departEpoch, it.route, it.pois, it.towns, it.wx, it.wxAt, vias = listOf(Via("Lunch", 49.8, -99.9, true, 205.0))) }
+        val t = Fake.trip(now).let { Trip(it.dest, it.departEpoch, it.route, it.pois, it.towns, it.wx, it.wxAt, vias = listOf(Via("Lunch", 49.8, -99.9, true, 205.0, night = true)), arriveBy = 1234) }
         t.route.limit.fill(Double.NaN, 100, 120)
         val u = TripJson.read(JSONObject(TripJson.write(t).toString()))
         assertEquals(t.route.totalSec, u.route.totalSec, 1.0)
@@ -297,6 +332,7 @@ class CoreTest {
         assertEquals(t.wx[9].at(now), u.wx[9].at(now))
         assertEquals(t.pois, u.pois)
         assertEquals(t.vias, u.vias)
+        assertEquals(1234L, u.arriveBy)
         assertTrue(TripJson.read(TripJson.write(t).apply { remove("vias") }).vias.isEmpty())
     }
 }
