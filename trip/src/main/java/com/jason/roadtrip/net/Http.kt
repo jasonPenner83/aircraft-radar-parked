@@ -17,9 +17,36 @@ object Http {
     fun post(url: String, body: String, type: String): String =
         String(bytes(url, body.toByteArray(), type), Charsets.UTF_8)
 
-    fun bytes(url: String, body: ByteArray? = null, type: String? = null, readMs: Int = 60_000): ByteArray {
+    private val pool = java.util.concurrent.Executors.newCachedThreadPool { r -> Thread(r, "http").apply { isDaemon = true } }
+
+    /**
+     * One request that always ends within [totalMs]. Socket timeouts alone don't promise that: they
+     * restart with every byte, and a server that stalled once held a request open for 16 minutes.
+     */
+    fun bytes(
+        url: String, body: ByteArray? = null, type: String? = null,
+        readMs: Int = 25_000, totalMs: Long = readMs + 15_000L,
+    ): ByteArray {
+        val live = java.util.concurrent.atomic.AtomicReference<HttpURLConnection?>()
+        val job = pool.submit<ByteArray> { request(url, body, type, readMs, live) }
+        try {
+            return job.get(totalMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+        } catch (e: java.util.concurrent.TimeoutException) {
+            job.cancel(true)
+            pool.execute { runCatching { live.get()?.disconnect() } }
+            throw IOException("${URL(url).host} is too slow")
+        } catch (e: java.util.concurrent.ExecutionException) {
+            throw e.cause ?: e
+        }
+    }
+
+    private fun request(
+        url: String, body: ByteArray?, type: String?, readMs: Int,
+        live: java.util.concurrent.atomic.AtomicReference<HttpURLConnection?>,
+    ): ByteArray {
         val u = URL(url)
         val c = u.openConnection() as HttpURLConnection
+        live.set(c)
         c.connectTimeout = 12_000
         c.readTimeout = readMs
         c.setRequestProperty("User-Agent", UA)

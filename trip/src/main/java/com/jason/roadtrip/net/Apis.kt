@@ -136,6 +136,7 @@ object Router {
     fun loadLimits(route: Route, fromKm: Double = 0.0, progress: () -> Unit = {}): Int {
         var a = route.index(fromKm)
         var got = 0
+        var misses = 0
         while (a < route.pts.size - 1) {
             var b = a + 1
             while (b < route.pts.size - 1 && route.cumKm[b + 1] - route.cumKm[a] < 120 && b - a < 8000) b++
@@ -147,7 +148,9 @@ object Router {
                     .put("filters", JSONObject().put("action", "include").put("attributes",
                         JSONArray(listOf("edge.speed_limit", "edge.begin_shape_index", "edge.end_shape_index", "shape"))))
                 got += applyLimits(route, a, Http.post("$VALHALLA/trace_attributes", req.toString(), "application/json"))
-            }
+                misses = 0
+            }.onFailure { misses++ }
+            if (misses >= 2) break // the server is down or stalled; don't keep the plan waiting
             progress()
             a = b
             if (a < route.pts.size - 1) Thread.sleep(1200) // shared server: about one request a second
@@ -195,9 +198,14 @@ object Forecast {
 
     fun load(route: Route, kms: List<Double>, days: Int): String {
         val p = kms.map { route.pointAt(it) }
-        return Http.get("https://api.open-meteo.com/v1/forecast?latitude=${p.joinToString(",") { f4(it.lat) }}" +
+        val url = "https://api.open-meteo.com/v1/forecast?latitude=${p.joinToString(",") { f4(it.lat) }}" +
             "&longitude=${p.joinToString(",") { f4(it.lon) }}&hourly=$VARS&timeformat=unixtime&timezone=auto" +
-            "&forecast_days=${days.coerceIn(1, 16)}")
+            "&forecast_days=${days.coerceIn(1, 16)}"
+        // One quick retry: this answers in under a second when it's well.
+        return runCatching { String(Http.bytes(url, readMs = 10_000)) }.getOrElse {
+            Thread.sleep(1500)
+            String(Http.bytes(url, readMs = 15_000))
+        }
     }
 
     fun parse(body: String, kms: List<Double>, names: List<String>): List<WxPoint> {

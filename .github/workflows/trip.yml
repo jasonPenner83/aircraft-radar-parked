@@ -44,6 +44,7 @@ jobs:
         id: live
         if: github.event_name != 'pull_request'
         continue-on-error: true
+        timeout-minutes: 5
         env:
           LIVE: "1"
         run: ./gradlew :trip:testDebugUnitTest --tests '*LiveTest*' --console=plain
