@@ -553,6 +553,9 @@ object TripEngine {
         speed = kmh
         busy = null
         error = null
+        sinceBreakSec = 0.0
+        gainedSec = 0.0
+        burnedL = 0.0
         replan()
         pace = t?.let { Pace.of(it.route, km, kmh, it.route.limitAt(km), fuel, s) }
         changed()

@@ -239,7 +239,7 @@ class MainActivity : Activity() {
             button("Fuel ${e.fuelPct()?.toInt() ?: 100}%", false) { fuelDialog() },
         ).pad(0, 8, 0, 0))
         body.addView(row(
-            button(if (e.wxNow) "Showing weather now" else "Showing weather on arrival", false) { e.toggleWx() },
+            button(if (e.wxNow) "Weather: right now" else "Weather: as you drive", false) { e.toggleWx() },
             button("Clear trip", false) { e.clearTrip() },
         ).pad(0, 8, 0, 14))
 
@@ -435,6 +435,7 @@ class MainActivity : Activity() {
     }
 
     private fun row(vararg v: View) = LinearLayout(this).apply {
+        isBaselineAligned = false
         v.forEachIndexed { i, x ->
             addView(x, LinearLayout.LayoutParams(0, dp(50), 1f).apply { if (i > 0) leftMargin = dp(8) })
         }
