@@ -90,7 +90,14 @@ class MainActivity : Activity() {
         keyboard = CarKeyboard(this)
         buildViews()
         onBackInvokedDispatcher.registerOnBackInvokedCallback(0) { goBack() }
-        if (!openShared(intent)) showHome()
+        val lastPage = savedInstanceState?.getString(LAST_PAGE)
+        if (lastPage != null) open(lastPage) else if (!openShared(intent)) showHome()
+    }
+
+    /** Android can restart the activity, for example when it moves to another screen. */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (home.visibility != View.VISIBLE) outState.putString(LAST_PAGE, web.url)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -707,6 +714,7 @@ class MainActivity : Activity() {
     private companion object {
         const val BACKGROUND = 0xFF0B111B.toInt()
         const val ACCENT = 0xFF5BC0FF.toInt()
+        const val LAST_PAGE = "lastPage"
         const val MOVING_KMH = 15.0
         const val STOPPED_KMH = 8.0
 

@@ -20,7 +20,7 @@ Protected video plays only through the normal, supported route. If a service ref
 the screen, the app doesn't work around it.
 
 Builds: the "Truck Browser Build" workflow publishes `TruckBrowser.apk` to the
-[`browser-latest`](../../../releases/tag/browser-latest) release, signed with `ci/debug.keystore`.
+[`browser-latest`](https://github.com/jasonPenner83/aircraft-radar-parked/releases/tag/browser-latest) release, signed with `ci/debug.keystore`.
 Install the first time with **KingInstaller + Shizuku**, then use **Update** on the start page.
 
 `src/main/assets/check/shaka-player.js` is [Shaka Player](https://github.com/shaka-project/shaka-player)
