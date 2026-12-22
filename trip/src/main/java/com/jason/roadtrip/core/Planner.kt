@@ -165,7 +165,7 @@ object Planner {
             val pct = (fuel / s.tankL * 100).toInt()
             // Fill at any station stop where there's room and the tank won't make it to the end.
             val fill = (poi?.fuel == true || (poi == null && fuelDrives)) &&
-                (fuelDrives || (pct < 70 && fuel - (end - km) * lPerKm < s.reserveL))
+                (fuelDrives || (pct < 50 && fuel - (end - km) * lPerKm < s.reserveL))
             val rest = needBreak && (awake >= breakSec * 0.6 || !fill)
             val litres = if (fill) s.tankL - fuel else 0.0
             val minutes = if (fill && rest) max(s.breakMin, s.fuelMin) else if (fill) s.fuelMin else s.breakMin

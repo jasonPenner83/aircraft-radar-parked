@@ -50,7 +50,7 @@ jobs:
 
       - name: TEMP show screens
         run: |
-          cd trip/build/shots && for f in live-*.png; do [ -f "$f" ] || continue; convert "$f" -quality 88 "${f%.png}.jpg" || python3 -c "print('noconvert')"; echo "B64 $f"; base64 -w 3000 "${f%.png}.jpg" | sed 's/^/D64 /'; done || true
+          cd trip/build/shots && for f in live-*.png; do echo "B64 $f"; base64 -w 3000 "$f" | sed 's/^/D64 /'; done || true
 
       - name: Check signing key
         run: |

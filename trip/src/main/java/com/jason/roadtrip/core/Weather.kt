@@ -84,6 +84,8 @@ class WxPoint(
     val times: LongArray,
     val hours: List<Wx?>,
 ) {
+    fun named(n: String) = WxPoint(km, n, utcOffsetSec, times, hours)
+
     /** Forecast for the hour closest to [epochSec], or null when it's beyond the forecast. */
     fun at(epochSec: Long): Wx? {
         if (times.isEmpty()) return null

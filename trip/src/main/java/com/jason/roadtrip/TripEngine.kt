@@ -153,21 +153,29 @@ object TripEngine {
                     if (fuelL.isNaN()) fuelL = settings.tankL
                     recents = (listOf(dest) + recents.filter { it.name != dest.name || it.detail != dest.detail }).take(8)
                     replan()
-                    busy = "Finding fuel and rest stops"
+                    busy = "Checking the weather on the way"
                     save()
                 }
                 var gaps = listOf<String>()
                 try {
-                    val f = Along.parse(Along.load(route), route)
-                    sync(id) { trip = trip?.copy(pois = f.pois, towns = f.towns); replan() }
-                } catch (e: Exception) {
-                    gaps = gaps + "Fuel stations didn't load (${e.message}). Stops show where you'll need one."
-                }
-                post(id) { busy = "Checking the weather on the way" }
-                try {
                     loadWx(id)
                 } catch (e: Exception) {
                     gaps = gaps + "Weather didn't load (${e.message})."
+                }
+                post(id) { busy = "Finding fuel and rest stops" }
+                try {
+                    val f = Along.parse(Along.load(route), route)
+                    sync(id) {
+                        // The forecast points were loaded before the town names were known.
+                        trip = trip?.let { t ->
+                            t.copy(pois = f.pois, towns = f.towns, wx = t.wx.mapIndexed { i, w ->
+                                if (i == t.wx.size - 1) w else w.named(nameAt(f.towns, w.km))
+                            })
+                        }
+                        replan()
+                    }
+                } catch (e: Exception) {
+                    gaps = gaps + "Fuel stations didn't load (${e.message}). Stops show where you'll need one."
                 }
                 post(id) {
                     trip = trip?.copy(gaps = gaps)
@@ -225,7 +233,7 @@ object TripEngine {
         val days = ((p.arrival - now()) / 86400).toInt() + 3
         val body = Forecast.load(t.route, kms, days)
         val names = kms.mapIndexed { i, km ->
-            if (i == n) t.dest.name else Planner.townNear(t.towns, km).ifEmpty { "km ${km.toInt()}" }
+            if (i == n) t.dest.name else nameAt(t.towns, km)
         }
         val wx = Forecast.parse(body, kms, names)
         post(id) {
@@ -233,6 +241,8 @@ object TripEngine {
             replan()
         }
     }
+
+    private fun nameAt(towns: List<Town>, km: Double) = Planner.townNear(towns, km).ifEmpty { "km ${km.toInt()}" }
 
     private fun replan() {
         val t = trip ?: return
@@ -571,7 +581,7 @@ object TripEngine {
         val z = ZoneOffset.ofTotalSeconds(offset)
         val t = Instant.ofEpochSecond(epoch).atOffset(z)
         val today = Instant.ofEpochSecond(now()).atOffset(z).toLocalDate()
-        return t.format(if (t.toLocalDate() == today) clock else dayClock).replace("a.m.", "AM").replace("p.m.", "PM")
+        return t.format(if (t.toLocalDate() == today) clock else dayClock).replace("a.m.", "AM").replace("p.m.", "PM").replace(". ", " ")
     }
 
     fun hm(sec: Double): String {

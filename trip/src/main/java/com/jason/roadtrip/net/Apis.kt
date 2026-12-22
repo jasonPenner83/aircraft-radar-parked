@@ -278,7 +278,7 @@ object Along {
             while (got == null && hosts.isNotEmpty()) {
                 val h = hosts.first()
                 got = try {
-                    val r = String(Http.bytes(h, body.toByteArray(), "application/x-www-form-urlencoded", 35_000))
+                    val r = String(Http.bytes(h, body.toByteArray(), "application/x-www-form-urlencoded", 15_000))
                     if (complete(r)) r else throw java.io.IOException("incomplete: ${r.takeLast(300)}")
                 } catch (e: Exception) {
                     android.util.Log.w("RoadTrip", "$h: ${e.message}")
