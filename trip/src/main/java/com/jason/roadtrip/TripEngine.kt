@@ -1,0 +1,586 @@
+package com.jason.roadtrip
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Handler
+import android.os.Looper
+import com.jason.roadtrip.core.Geo
+import com.jason.roadtrip.core.Itinerary
+import com.jason.roadtrip.core.LatLon
+import com.jason.roadtrip.core.Pace
+import com.jason.roadtrip.core.Planner
+import com.jason.roadtrip.core.Poi
+import com.jason.roadtrip.core.Risk
+import com.jason.roadtrip.core.Route
+import com.jason.roadtrip.core.Settings
+import com.jason.roadtrip.core.Town
+import com.jason.roadtrip.core.WxPoint
+import com.jason.roadtrip.net.Along
+import com.jason.roadtrip.net.Forecast
+import com.jason.roadtrip.net.Place
+import com.jason.roadtrip.net.Router
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import java.util.concurrent.Executors
+import kotlin.math.exp
+
+/** Everything known about the current trip. Replaced as a whole, so drawing code never sees half a change. */
+class Trip(
+    val dest: Place,
+    val departEpoch: Long,
+    val route: Route,
+    val pois: List<Poi> = emptyList(),
+    val towns: List<Town> = emptyList(),
+    val wx: List<WxPoint> = emptyList(),
+    val wxAt: Long = 0,
+    /** What's missing, in plain words, when a service didn't answer. */
+    val gaps: List<String> = emptyList(),
+) {
+    fun copy(
+        pois: List<Poi> = this.pois, towns: List<Town> = this.towns, wx: List<WxPoint> = this.wx,
+        wxAt: Long = this.wxAt, gaps: List<String> = this.gaps, departEpoch: Long = this.departEpoch,
+    ) = Trip(dest, departEpoch, route, pois, towns, wx, wxAt, gaps)
+
+    fun wxNear(km: Double) = wx.minByOrNull { kotlin.math.abs(it.km - km) }
+    fun offsetAt(km: Double): Int =
+        wxNear(km)?.utcOffsetSec ?: java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()).div(1000)
+}
+
+/** A reminder to put in front of the driver. */
+class Alert(val id: Int, val title: String, val text: String, val icon: Int, val nav: LatLon?)
+
+/**
+ * Holds the trip, follows the truck along it, and works out what's ahead. Shared by the phone
+ * screen, the car screen and the background service. State changes happen on the main thread;
+ * network work happens on one background thread.
+ */
+@SuppressLint("StaticFieldLeak") // holds the application context only
+object TripEngine {
+    private val main = Handler(Looper.getMainLooper())
+    private val io = Executors.newSingleThreadExecutor()
+    private val listeners = LinkedHashSet<() -> Unit>()
+    private lateinit var app: Context
+    private var job = 0
+
+    var settings = Settings(); private set
+    var trip: Trip? = null; private set
+    var plan: Itinerary? = null; private set
+    var busy: String? = null; private set
+    var error: String? = null; private set
+    var recents: List<Place> = emptyList(); private set
+
+    /** True from "Start drive" until arrival or "End drive". */
+    var driving = false; private set
+    var here: LatLon? = null; private set
+    var heading = Double.NaN; private set
+    var speed = Double.NaN; private set
+    var kmNow = 0.0; private set
+    var fuelL = Double.NaN; private set
+    var fuelFromTruck = false; private set
+    var sinceBreakSec = 0.0; private set
+    var pace: Pace? = null; private set
+
+    /** Totals for the drive so far, for time spent above the limit. */
+    var gainedSec = 0.0; private set
+    var burnedL = 0.0; private set
+
+    /** Map colours: weather when you get there, or weather right now. */
+    var wxNow = false; private set
+
+    var onAlert: ((Alert) -> Unit)? = null
+
+    private var lastFix: Location? = null
+    private var stoppedSec = 0.0
+    private var offSince = 0L
+    private var lastReroute = 0L
+    private var lastPlan = 0L
+    private var lastWxTry = 0L
+    private val alerted = HashSet<String>()
+    private var lastBreakAlert = NEVER
+    private var lastFuelAlertKm = NEVER
+
+    private const val NEVER = -1e9
+
+    fun init(context: Context) {
+        if (::app.isInitialized) return
+        app = context.applicationContext
+        load()
+    }
+
+    fun listen(l: () -> Unit) { listeners += l }
+    fun unlisten(l: () -> Unit) { listeners -= l }
+    private fun changed() = listeners.toList().forEach { it() }
+
+    /** Seconds since 1970. Tests swap the clock to run a whole drive at once. */
+    internal var wallClock: () -> Long = { System.currentTimeMillis() / 1000 }
+    fun now() = wallClock()
+
+    // ---- planning ----
+
+    /** Plans from [from] (or the phone's location) to [dest]. [depart] 0 = leaving now. */
+    fun planTrip(dest: Place, depart: Long = 0, from: LatLon? = null) {
+        val start = from ?: here ?: lastKnown()
+        if (start == null) {
+            error = "Your location isn't known yet. Allow location and try again."
+            changed()
+            return
+        }
+        here = here ?: start
+        val id = ++job
+        error = null
+        busy = "Finding the route to ${dest.name}"
+        changed()
+        io.execute {
+            try {
+                val route = Router.route(start, LatLon(dest.lat, dest.lon))
+                sync(id) {
+                    if (!driving) {
+                        gainedSec = 0.0
+                        burnedL = 0.0
+                    }
+                    alerted.clear()
+                    lastFuelAlertKm = NEVER
+                    trip = Trip(dest, if (depart > 0) depart else now(), route)
+                    kmNow = 0.0
+                    if (fuelL.isNaN()) fuelL = settings.tankL
+                    recents = (listOf(dest) + recents.filter { it.name != dest.name || it.detail != dest.detail }).take(8)
+                    replan()
+                    busy = "Finding fuel and rest stops"
+                    save()
+                }
+                var gaps = listOf<String>()
+                try {
+                    val f = Along.parse(Along.load(route), route)
+                    sync(id) { trip = trip?.copy(pois = f.pois, towns = f.towns); replan() }
+                } catch (e: Exception) {
+                    gaps = gaps + "Fuel stations didn't load (${e.message}). Stops show where you'll need one."
+                }
+                post(id) { busy = "Checking the weather on the way" }
+                try {
+                    loadWx(id)
+                } catch (e: Exception) {
+                    gaps = gaps + "Weather didn't load (${e.message})."
+                }
+                post(id) {
+                    trip = trip?.copy(gaps = gaps)
+                    busy = "Reading speed limits"
+                    replan()
+                    save()
+                }
+                val n = Router.loadLimits(route) { post(id) { } }
+                post(id) {
+                    if (n == 0) trip = trip?.copy(gaps = gaps + "Speed limits didn't load, so the pace meter is off.")
+                    busy = null
+                    save()
+                }
+            } catch (e: Exception) {
+                post(id) {
+                    busy = null
+                    error = e.message ?: "Planning failed"
+                }
+            }
+        }
+    }
+
+    private fun post(id: Int, f: () -> Unit) = main.post {
+        if (id == job) {
+            f()
+            changed()
+        }
+    }
+
+    /** Same as [post], but waits for it, so the next step on the io thread sees the result. */
+    private fun sync(id: Int, f: () -> Unit) {
+        val done = java.util.concurrent.CountDownLatch(1)
+        main.post {
+            try {
+                if (id == job) {
+                    f()
+                    changed()
+                }
+            } finally {
+                done.countDown()
+            }
+        }
+        done.await()
+    }
+
+    /** Runs on the io thread. */
+    private fun loadWx(id: Int) {
+        if (id != job) return
+        val t = trip ?: return
+        val p = plan ?: return
+        val from = kmNow
+        val left = t.route.totalKm - from
+        val n = (left / 40).toInt().coerceIn(3, 24)
+        val kms = (0..n).map { from + left * it / n }
+        val days = ((p.arrival - now()) / 86400).toInt() + 3
+        val body = Forecast.load(t.route, kms, days)
+        val names = kms.mapIndexed { i, km ->
+            if (i == n) t.dest.name else Planner.townNear(t.towns, km).ifEmpty { "km ${km.toInt()}" }
+        }
+        val wx = Forecast.parse(body, kms, names)
+        post(id) {
+            trip = trip?.copy(wx = wx, wxAt = now())
+            replan()
+        }
+    }
+
+    private fun replan() {
+        val t = trip ?: return
+        val start = if (driving) now() else maxOf(t.departEpoch, now())
+        val fuel = if (fuelL.isNaN()) settings.tankL else fuelL
+        plan = Planner.plan(t.route, t.pois, t.towns, kmNow, start, fuel, sinceBreakSec, settings)
+        lastPlan = now()
+    }
+
+    // ---- choices ----
+
+    fun updateSettings(s: Settings) {
+        val pct = fuelPct()
+        settings = s
+        if (pct != null) fuelL = s.tankL * pct / 100
+        replan()
+        save()
+        changed()
+    }
+
+    fun setFuelPct(pct: Double) {
+        fuelL = settings.tankL * pct.coerceIn(0.0, 100.0) / 100
+        replan()
+        save()
+        changed()
+    }
+
+    fun setDepart(epoch: Long) {
+        trip = trip?.copy(departEpoch = if (epoch > 0) epoch else now())
+        replan()
+        save()
+        changed()
+        val t = trip ?: return
+        // The saved forecast may not reach the new arrival time.
+        if (t.wx.lastOrNull()?.at(plan?.arrival ?: 0) == null) refreshWx()
+    }
+
+    fun fuelPct(): Double? = if (fuelL.isNaN()) null else fuelL / settings.tankL * 100
+
+    fun filledUp() {
+        fuelL = settings.tankL
+        lastFuelAlertKm = NEVER
+        replan()
+        save()
+        changed()
+    }
+
+    /** Level reported by the truck itself, when Sync shares it. */
+    fun truckFuel(pct: Double) {
+        if (pct !in 1.0..100.0) return
+        fuelFromTruck = true
+        fuelL = settings.tankL * pct / 100
+    }
+
+    fun toggleWx() {
+        wxNow = !wxNow
+        changed()
+    }
+
+    fun startDrive() {
+        if (trip == null) return
+        driving = true
+        sinceBreakSec = 0.0
+        lastBreakAlert = NEVER
+        gainedSec = 0.0
+        burnedL = 0.0
+        alerted.clear()
+        lastFuelAlertKm = NEVER
+        replan()
+        save()
+        changed()
+    }
+
+    fun endDrive() {
+        driving = false
+        save()
+        changed()
+    }
+
+    fun clearTrip() {
+        job++
+        trip = null
+        plan = null
+        busy = null
+        error = null
+        driving = false
+        pace = null
+        save()
+        changed()
+    }
+
+    // ---- driving ----
+
+    private val gps = LocationListener { onFix(it) }
+    private var gpsUsers = 0
+
+    fun hasLocationPermission() =
+        app.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    private fun lastKnown(): LatLon? {
+        if (!hasLocationPermission()) return null
+        val lm = app.getSystemService(LocationManager::class.java)
+        return listOf(LocationManager.FUSED_PROVIDER, LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+            .mapNotNull { runCatching { @SuppressLint("MissingPermission") val l = lm.getLastKnownLocation(it); l }.getOrNull() }
+            .maxByOrNull { it.time }?.let { LatLon(it.latitude, it.longitude) }
+    }
+
+    /** Each visible screen and the drive service hold location updates open while they need them. */
+    @SuppressLint("MissingPermission")
+    fun acquireGps() {
+        gpsUsers++
+        if (gpsUsers > 1 || !hasLocationPermission()) return
+        lastKnown()?.let { if (here == null) here = it }
+        val lm = app.getSystemService(LocationManager::class.java)
+        val p = if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) LocationManager.GPS_PROVIDER
+        else LocationManager.FUSED_PROVIDER
+        runCatching { lm.requestLocationUpdates(p, 1000L, 0f, gps, Looper.getMainLooper()) }
+    }
+
+    fun releaseGps() {
+        gpsUsers = (gpsUsers - 1).coerceAtLeast(0)
+        if (gpsUsers == 0) app.getSystemService(LocationManager::class.java).removeUpdates(gps)
+    }
+
+    /** Called after the location permission is granted while screens already hold updates. */
+    fun restartGps() {
+        val n = gpsUsers
+        if (n == 0) return
+        app.getSystemService(LocationManager::class.java).removeUpdates(gps)
+        gpsUsers = 0
+        acquireGps()
+        gpsUsers = n
+    }
+
+    fun onFix(loc: Location) {
+        val prev = lastFix
+        lastFix = loc
+        val p = LatLon(loc.latitude, loc.longitude)
+        here = p
+        val dt = if (prev == null) 0.0 else ((loc.elapsedRealtimeNanos - prev.elapsedRealtimeNanos) / 1e9)
+        val kmh = if (loc.hasSpeed()) loc.speed * 3.6 else Double.NaN
+        if (!kmh.isNaN()) {
+            // Smooth over a few seconds so the pace numbers don't flicker.
+            speed = if (speed.isNaN() || dt > 30) kmh else speed + (kmh - speed) * (1 - exp(-dt / 4))
+        }
+        if (loc.hasBearing() && kmh > 8) heading = loc.bearing.toDouble()
+
+        val t = trip
+        if (t == null || !driving) {
+            changed()
+            return
+        }
+        val r = t.route
+        var s = r.snap(p, kmNow - 1, kmNow + 5)
+        if (s.offKm > 0.3) s = r.snap(p)
+        if (s.offKm < 0.3) {
+            val d = s.km - kmNow
+            if (d in 0.0..5.0) burn(r, d, kmh, dt)
+            kmNow = s.km
+            offSince = 0
+        } else if (s.offKm > 0.8 && kmh > 30) {
+            if (offSince == 0L) offSince = now()
+            if (now() - offSince > 45 && now() - lastReroute > 180 && busy == null) {
+                lastReroute = now()
+                offSince = 0
+                planTrip(t.dest)
+                return
+            }
+        }
+
+        // A stop of ten minutes counts as a break.
+        if (dt in 0.0..600.0 && !kmh.isNaN()) {
+            if (kmh < 4) {
+                stoppedSec += dt
+                if (stoppedSec >= 600) {
+                    sinceBreakSec = 0.0
+                    lastBreakAlert = NEVER
+                }
+            } else {
+                stoppedSec = 0.0
+                sinceBreakSec += dt
+            }
+        }
+
+        if (r.totalKm - kmNow < 0.5 && s.offKm < 0.5) {
+            endDrive()
+            return
+        }
+        pace = if (kmh > 60) Pace.of(r, kmNow, speed, r.limitAt(kmNow), fuelL, settings) else null
+        if (now() - lastPlan >= 20) {
+            replan()
+            checkAlerts()
+            save(light = true)
+        }
+        if (now() - t.wxAt > 1800 && now() - lastWxTry > 300 && busy == null) refreshWx()
+        changed()
+    }
+
+    private fun burn(r: Route, d: Double, kmh: Double, dt: Double) {
+        val v = if (kmh.isNaN()) 90.0 else kmh
+        if (!fuelFromTruck) fuelL = (fuelL - d * settings.per100At(v) / 100).coerceAtLeast(0.0)
+        val lim = r.limitAt(kmNow)
+        if (!lim.isNaN() && lim >= 80 && v > lim && dt in 0.1..30.0) {
+            gainedSec += d / lim * 3600 - d / v * 3600
+            burnedL += d * (settings.per100At(v) - settings.per100At(lim)) / 100
+        }
+    }
+
+    fun refreshWx() {
+        val id = job
+        lastWxTry = now()
+        io.execute { runCatching { loadWx(id) } }
+    }
+
+    private fun checkAlerts() {
+        val t = trip ?: return
+        val p = plan ?: return
+        val next = p.stops.firstOrNull { it.km > kmNow }
+        if (next != null) {
+            val away = next.km - kmNow
+            val where = listOf(next.name, next.town).filter { it.isNotEmpty() }.joinToString(", ")
+            val at = LatLon(next.lat, next.lon)
+            if (next.fuel && away <= 20 && kmNow - lastFuelAlertKm > 40) {
+                lastFuelAlertKm = kmNow
+                val after = t.pois.filter { it.fuel && it.km > next.km + 3 }.minByOrNull { it.km }
+                val more = after?.let { " Next fuel is ${(it.km - next.km).toInt()} km past it." } ?: ""
+                if (!next.real) onAlert?.invoke(Alert(1, "Fill up at the next chance", "No station is mapped before you reach your reserve. About ${fuelPct()?.toInt()}% left.", R.drawable.ic_fuel, null))
+                else onAlert?.invoke(Alert(1, "Fuel in ${away.toInt().coerceAtLeast(1)} km", "$where. About ${fuelPct()?.toInt()}% left.$more", R.drawable.ic_fuel, at))
+                if (next.rest) lastBreakAlert = sinceBreakSec
+            } else if (next.rest && !next.fuel && (next.real || next.town.isNotEmpty()) && away <= 20 && sinceBreakSec - lastBreakAlert > 1800) {
+                onAlert?.invoke(Alert(2, "Break in ${away.toInt().coerceAtLeast(1)} km", "$where. You've driven ${hm(sinceBreakSec)}.", R.drawable.ic_cup, at))
+                lastBreakAlert = sinceBreakSec
+            }
+        }
+        val due = settings.breakEveryMin * 60.0
+        if (sinceBreakSec > due && sinceBreakSec - lastBreakAlert > 1800) {
+            lastBreakAlert = sinceBreakSec
+            onAlert?.invoke(Alert(2, "Time for a break", "You've driven ${hm(sinceBreakSec)} without one.", R.drawable.ic_cup, null))
+        }
+        val hereRisk = t.wxNear(kmNow)?.at(now())?.risk ?: Risk.OK
+        for (w in t.wx) {
+            if (w.km < kmNow + 5 || w.km > kmNow + 90) continue
+            val x = w.at(p.etaAt(w.km)) ?: continue
+            if (x.risk > hereRisk && alerted.add("wx${x.label}${(w.km / 150).toInt()}")) {
+                onAlert?.invoke(Alert(3, "${x.label} ahead", "Near ${w.name} in ${(w.km - kmNow).toInt()} km, ${x.temp}, gusts ${x.gustKmh.toInt()} km/h.", R.drawable.ic_cloud, null))
+                break
+            }
+        }
+    }
+
+    // ---- saving ----
+
+    private val file get() = File(app.filesDir, "trip.json")
+    private val prefs get() = app.getSharedPreferences("trip", Context.MODE_PRIVATE)
+
+    private fun save(light: Boolean = false) {
+        prefs.edit()
+            .putString("live", JSONObject().put("driving", driving).put("km", kmNow)
+                .put("fuel", if (fuelL.isNaN()) -1.0 else fuelL).put("since", sinceBreakSec).put("at", now())
+                .put("gained", gainedSec).put("burned", burnedL).toString())
+            .apply()
+        if (light) return
+        prefs.edit()
+            .putString("settings", JSONObject().put("tank", settings.tankL).put("per100", settings.per100)
+                .put("reserve", settings.reservePct).put("price", settings.price)
+                .put("every", settings.breakEveryMin).put("break", settings.breakMin).put("fuelMin", settings.fuelMin).toString())
+            .putString("recents", JSONArray(recents.map { placeJson(it) }).toString())
+            .apply()
+        val t = trip
+        val f = file
+        io.execute {
+            runCatching {
+                if (t == null) f.delete() else {
+                    val tmp = File(f.path + ".tmp")
+                    tmp.writeText(TripJson.write(t).toString())
+                    tmp.renameTo(f)
+                }
+            }
+        }
+    }
+
+    private fun load() {
+        runCatching {
+            val s = JSONObject(prefs.getString("settings", null) ?: return@runCatching)
+            settings = Settings(s.getDouble("tank"), s.getDouble("per100"), s.getDouble("reserve"), s.getDouble("price"),
+                s.getInt("every"), s.getInt("break"), s.getInt("fuelMin"))
+        }
+        runCatching {
+            val a = JSONArray(prefs.getString("recents", "[]"))
+            recents = (0 until a.length()).map { placeOf(a.getJSONObject(it)) }
+        }
+        runCatching { if (file.exists()) trip = TripJson.read(JSONObject(file.readText())) }
+        runCatching {
+            val l = JSONObject(prefs.getString("live", null) ?: return@runCatching)
+            l.getDouble("fuel").let { if (it >= 0) fuelL = it }
+            // Pick a drive back up only if it was running recently.
+            if (trip != null && now() - l.getLong("at") < 6 * 3600) {
+                driving = l.getBoolean("driving")
+                kmNow = l.getDouble("km")
+                sinceBreakSec = l.getDouble("since")
+                gainedSec = l.optDouble("gained", 0.0)
+                burnedL = l.optDouble("burned", 0.0)
+            }
+        }
+        replan()
+    }
+
+    /** Test hook: puts a ready-made trip in place without the network. */
+    internal fun setForTest(t: Trip?, s: Settings, fuel: Double, km: Double, drive: Boolean, at: LatLon?, kmh: Double) {
+        job++
+        settings = s
+        trip = t
+        fuelL = fuel
+        kmNow = km
+        driving = drive
+        here = at
+        speed = kmh
+        busy = null
+        error = null
+        replan()
+        pace = t?.let { Pace.of(it.route, km, kmh, it.route.limitAt(km), fuel, s) }
+        changed()
+    }
+
+    // ---- wording ----
+
+    private val clock = DateTimeFormatter.ofPattern("h:mm a", Locale.CANADA)
+    private val dayClock = DateTimeFormatter.ofPattern("EEE h:mm a", Locale.CANADA)
+
+    /** Local time at a place that is [offset] seconds from UTC, with the day when it isn't today. */
+    fun time(epoch: Long, offset: Int): String {
+        val z = ZoneOffset.ofTotalSeconds(offset)
+        val t = Instant.ofEpochSecond(epoch).atOffset(z)
+        val today = Instant.ofEpochSecond(now()).atOffset(z).toLocalDate()
+        return t.format(if (t.toLocalDate() == today) clock else dayClock).replace("a.m.", "AM").replace("p.m.", "PM")
+    }
+
+    fun hm(sec: Double): String {
+        val m = Math.round(sec / 60).toInt()
+        return if (m < 60) "$m min" else if (m % 60 == 0) "${m / 60} h" else "${m / 60} h ${m % 60} min"
+    }
+
+    fun money(v: Double) = String.format(Locale.US, "$%.2f", v)
+}
+
+internal fun placeJson(p: Place): JSONObject =
+    JSONObject().put("name", p.name).put("detail", p.detail).put("lat", p.lat).put("lon", p.lon)
+
+internal fun placeOf(o: JSONObject) =
+    Place(o.getString("name"), o.optString("detail"), o.getDouble("lat"), o.getDouble("lon"))

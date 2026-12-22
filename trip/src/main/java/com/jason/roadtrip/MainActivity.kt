@@ -1,0 +1,516 @@
+package com.jason.roadtrip
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
+import android.content.Context
+import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.Canvas
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.text.InputType
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.GestureDetector
+import android.view.ScaleGestureDetector
+import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowInsets
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import com.jason.roadtrip.core.LatLon
+import com.jason.roadtrip.core.Risk
+import com.jason.roadtrip.core.Settings
+import com.jason.roadtrip.core.Sky
+import com.jason.roadtrip.core.Wx
+import com.jason.roadtrip.net.MapsShare
+import com.jason.roadtrip.net.Place
+import com.jason.roadtrip.net.Search
+import com.jason.roadtrip.render.Icons
+import com.jason.roadtrip.render.Ink
+import com.jason.roadtrip.render.TileStore
+import com.jason.roadtrip.render.TripRenderer
+import java.util.Calendar
+import java.util.concurrent.Executors
+import kotlin.math.ln
+
+/** Phone screen: plan the trip, look it over, start the drive. */
+class MainActivity : Activity() {
+    private val main = Handler(Looper.getMainLooper())
+    private val io = Executors.newSingleThreadExecutor()
+    private lateinit var map: TripMapView
+    private lateinit var search: EditText
+    private lateinit var results: LinearLayout
+    private lateinit var body: LinearLayout
+    private var shown = false
+    private var lastKey = ""
+    private val changed: () -> Unit = { refresh() }
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        TripEngine.init(this)
+        window.decorView.setBackgroundColor(Ink.BG)
+
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val bar = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+        }
+        search = EditText(this).apply {
+            hint = "Where to?"
+            setHintTextColor(Ink.DIM)
+            setTextColor(Ink.TEXT)
+            textSize = 17f
+            isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            background = box(0xFF1B2835.toInt(), 12)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setOnEditorActionListener { _, _, _ -> find(text.toString()); true }
+        }
+        bar.addView(search, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        bar.addView(button("Settings", false) { settingsDialog() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = dp(8) })
+        root.addView(bar)
+
+        results = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), 0, dp(12), dp(4))
+        }
+        root.addView(results)
+        map = TripMapView(this)
+        root.addView(map, LinearLayout.LayoutParams(MATCH_PARENT, 0, 4f))
+        body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(24))
+        }
+        root.addView(ScrollView(this).apply { addView(body) }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 6f))
+        root.setOnApplyWindowInsetsListener { v, i ->
+            val s = i.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
+            v.setPadding(s.left, s.top, s.right, s.bottom)
+            WindowInsets.CONSUMED
+        }
+        setContentView(root)
+
+        val want = arrayOf(
+            android.Manifest.permission.ACCESS_FINE_LOCATION,
+            android.Manifest.permission.ACCESS_COARSE_LOCATION,
+            android.Manifest.permission.POST_NOTIFICATIONS,
+            "com.google.android.gms.permission.CAR_FUEL",
+        ).filter { checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }
+        if (want.isNotEmpty()) requestPermissions(want.toTypedArray(), 1)
+        if (state == null) shared(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        shared(intent)
+    }
+
+    override fun onRequestPermissionsResult(code: Int, p: Array<out String>, r: IntArray) {
+        super.onRequestPermissionsResult(code, p, r)
+        TripEngine.restartGps()
+        refresh()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        shown = true
+        TripEngine.listen(changed)
+        TripEngine.acquireGps()
+        if (TripEngine.driving && !DriveService.running) DriveService.start(this)
+        lastKey = ""
+        refresh()
+    }
+
+    override fun onStop() {
+        shown = false
+        TripEngine.unlisten(changed)
+        TripEngine.releaseGps()
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        map.close()
+        io.shutdown()
+        super.onDestroy()
+    }
+
+    // ---- finding a place ----
+
+    private fun shared(i: Intent?) {
+        if (i?.action != Intent.ACTION_SEND) return
+        val text = i.getStringExtra(Intent.EXTRA_TEXT) ?: return
+        toast("Reading the shared place")
+        io.execute {
+            val r = runCatching { MapsShare.read(text) }.getOrNull()
+            main.post {
+                if (r?.place != null) choose(r.place)
+                else if (r?.query != null) {
+                    search.setText(r.query)
+                    find(r.query)
+                } else toast("Couldn't read that place. Type its name instead.")
+            }
+        }
+    }
+
+    private fun find(q: String) {
+        if (q.isBlank()) return
+        hideKeyboard()
+        results.removeAllViews()
+        results.addView(label("Searching…", 15f, Ink.DIM))
+        io.execute {
+            val r = runCatching { Search.find(q, TripEngine.here) }
+            main.post {
+                results.removeAllViews()
+                val list = r.getOrDefault(emptyList())
+                if (list.isEmpty()) results.addView(label(if (r.isSuccess) "Nothing found. Try adding the city." else "Search isn't answering. Check your connection.", 15f, Ink.DIM))
+                for (p in list.take(5)) results.addView(placeRow(p))
+            }
+        }
+    }
+
+    private fun placeRow(p: Place): View = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = ripple(box(0xFF16212C.toInt(), 10))
+        setPadding(dp(14), dp(10), dp(14), dp(10))
+        addView(label(p.name, 16f, Ink.TEXT, true))
+        if (p.detail.isNotEmpty()) addView(label(p.detail, 13f, Ink.DIM))
+        setOnClickListener { choose(p) }
+        layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(6) }
+    }
+
+    private fun choose(p: Place) {
+        hideKeyboard()
+        search.setText("")
+        search.clearFocus()
+        results.removeAllViews()
+        map.free = false
+        TripEngine.planTrip(p)
+    }
+
+    // ---- trip ----
+
+    private fun refresh() {
+        if (!shown) return
+        map.invalidate()
+        val e = TripEngine
+        // Rebuild the list only when something in it changed, not on every GPS fix.
+        val key = "${e.busy}|${e.error}|${e.driving}|${e.trip?.hashCode()}|${e.plan?.hashCode()}|${e.wxNow}|${e.fuelPct()?.toInt()}|${e.recents.size}"
+        if (key == lastKey) return
+        lastKey = key
+        body.removeAllViews()
+        e.error?.let { body.addView(label(it, 15f, Ink.RED).pad(0, 0, 0, 10)) }
+        e.busy?.let { body.addView(label("$it…", 15f, Ink.ROUTE).pad(0, 0, 0, 10)) }
+        val t = e.trip
+        val p = e.plan
+        if (t == null || p == null) {
+            if (e.busy == null) empty()
+            return
+        }
+        val total = t.route.totalKm - e.kmNow
+        body.addView(label(t.dest.name, 24f, Ink.TEXT, true))
+        body.addView(label("Arrive ${e.time(p.arrival, t.offsetAt(t.route.totalKm))}", 18f, Ink.TEXT).pad(0, 2, 0, 0))
+        body.addView(label("${total.toInt()} km, ${e.hm((p.arrival - p.startEpoch).toDouble())} with ${e.hm(p.stopMinutes * 60.0)} of stops. " +
+            "About ${p.fuelUsedL.toInt()} L (${e.money(p.fuelUsedL * e.settings.price)}). Traffic isn't included.", 14f, Ink.DIM).pad(0, 4, 0, 12))
+
+        body.addView(row(
+            if (e.driving) button("End drive", true) { e.endDrive() }
+            else button("Start drive", true) { e.startDrive(); DriveService.start(this) },
+            button("Open in Google Maps", false) { openMaps() },
+        ))
+        body.addView(row(
+            button(if (e.driving) "Filled up" else "Leave: ${depart()}", false) { if (e.driving) e.filledUp() else departDialog() },
+            button("Fuel ${e.fuelPct()?.toInt() ?: 100}%", false) { fuelDialog() },
+        ).pad(0, 8, 0, 0))
+        body.addView(row(
+            button(if (e.wxNow) "Showing weather now" else "Showing weather on arrival", false) { e.toggleWx() },
+            button("Clear trip", false) { e.clearTrip() },
+        ).pad(0, 8, 0, 14))
+
+        if (e.gainedSec > 30) body.addView(note("Driving over the limit has gained ${e.hm(e.gainedSec)} so far and burned " +
+            "${e.money(e.burnedL * e.settings.price)} of extra fuel.", Ink.AMBER))
+        for (w in p.warnings) body.addView(note(w, Ink.AMBER))
+        for (g in t.gaps) body.addView(note(g, Ink.DIM))
+        for (i in Ahead.forPhone(e)) body.addView(item(i))
+        body.addView(label("Weather: Open-Meteo.com. Map, stations and speed limits: © OpenStreetMap contributors. Routes: Valhalla and OSRM by FOSSGIS. " +
+            "Stations and limits can be out of date; signs win.", 12f, Ink.DIM).pad(0, 14, 0, 0))
+    }
+
+    private fun empty() {
+        body.addView(label("Plan a trip", 22f, Ink.TEXT, true))
+        body.addView(label("Search for a place above, or in Google Maps open a place, tap Share and pick Plan road trip.", 15f, Ink.DIM).pad(0, 4, 0, 14))
+        for (r in TripEngine.recents) body.addView(placeRow(r))
+        val b = button("Check for an app update", false) { update() }
+        body.addView(b, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(12) })
+    }
+
+    private fun item(i: Ahead.Item): View = LinearLayout(this).apply {
+        gravity = Gravity.TOP
+        setPadding(0, dp(10), 0, dp(10))
+        addView(ItemIcon(context, i), LinearLayout.LayoutParams(dp(40), dp(40)).apply { rightMargin = dp(12) })
+        addView(LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(label(i.title, 16f, Ink.TEXT, i.kind != Ahead.Kind.WEATHER))
+            val risk = i.wx?.risk ?: Risk.OK
+            addView(label(i.detail, 14f, if (i.kind == Ahead.Kind.WEATHER && risk != Risk.OK) Ink.risk(risk) else Ink.DIM))
+            // A stop in bad weather is worth a line of its own.
+            if ((i.kind == Ahead.Kind.FUEL || i.kind == Ahead.Kind.BREAK) && i.wx != null)
+                addView(label("${i.wx.temp}, ${i.wx.label}", 14f, if (risk == Risk.OK) Ink.DIM else Ink.risk(risk)))
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        if (i.nav != null) {
+            background = ripple(null)
+            setOnClickListener { open("https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=${i.nav.lat},${i.nav.lon}") }
+        }
+    }
+
+    private class ItemIcon(c: Context, private val i: Ahead.Item) : View(c) {
+        override fun onDraw(c: Canvas) {
+            val s = width.toFloat()
+            when (i.kind) {
+                Ahead.Kind.FUEL -> Icons.pump(c, s / 2, s / 2, s * .7f, Ink.TEXT, Ink.BG)
+                Ahead.Kind.BREAK -> Icons.cup(c, s / 2, s / 2, s * .7f, Ink.TEXT)
+                Ahead.Kind.ARRIVE -> Icons.flag(c, s / 2, s / 2, s * .7f, Ink.GREEN)
+                else -> Icons.sky(c, i.wx?.sky ?: Sky.CLOUDY, i.wx?.day ?: true, s / 2, s / 2, s * .9f)
+            }
+        }
+    }
+
+    /** Hands the trip to Google Maps with our stops in it, so both apps follow the same road. */
+    private fun openMaps() {
+        val t = TripEngine.trip ?: return
+        val stops = TripEngine.plan?.stops?.filter { it.km > TripEngine.kmNow && it.real }?.take(9) ?: emptyList()
+        open(mapsUrl(t.dest, stops.map { LatLon(it.lat, it.lon) }))
+    }
+
+    private fun open(url: String) {
+        val i = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+        runCatching { startActivity(Intent(i).setPackage("com.google.android.apps.maps")) }
+            .recoverCatching { startActivity(i) }
+            .onFailure { toast("Google Maps isn't installed") }
+    }
+
+    // ---- dialogs ----
+
+    private fun depart(): String {
+        val t = TripEngine.trip ?: return "now"
+        return if (t.departEpoch <= TripEngine.now() + 60) "now" else TripEngine.time(t.departEpoch, java.util.TimeZone.getDefault().getOffset(t.departEpoch * 1000) / 1000)
+    }
+
+    private fun departDialog() {
+        AlertDialog.Builder(this).setTitle("When are you leaving?")
+            .setItems(arrayOf("Now", "Pick a day and time")) { _, w ->
+                if (w == 0) TripEngine.setDepart(0) else {
+                    val c = Calendar.getInstance()
+                    DatePickerDialog(this, { _, y, m, d ->
+                        TimePickerDialog(this, { _, h, min ->
+                            c.set(y, m, d, h, min, 0)
+                            TripEngine.setDepart(c.timeInMillis / 1000)
+                        }, 8, 0, false).show()
+                    }, c[Calendar.YEAR], c[Calendar.MONTH], c[Calendar.DAY_OF_MONTH]).apply {
+                        datePicker.minDate = System.currentTimeMillis() - 1000
+                        datePicker.maxDate = System.currentTimeMillis() + 14 * 86_400_000L
+                    }.show()
+                }
+            }.show()
+    }
+
+    private fun fuelDialog() {
+        val opts = listOf(100, 88, 75, 63, 50, 38, 25, 13)
+        val names = arrayOf("Full", "7/8", "3/4", "5/8", "1/2", "3/8", "1/4", "1/8")
+        AlertDialog.Builder(this).setTitle("How much is in the tank?")
+            .setItems(names) { _, w -> TripEngine.setFuelPct(opts[w].toDouble()) }.show()
+    }
+
+    private fun settingsDialog() {
+        val s = TripEngine.settings
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(8), dp(24), 0)
+        }
+        fun field(name: String, v: String): EditText {
+            box.addView(TextView(this).apply { text = name; textSize = 14f; setPadding(0, dp(8), 0, 0) })
+            return EditText(this).apply {
+                inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+                setText(v)
+                box.addView(this)
+            }
+        }
+        fun n(d: Double) = if (d == Math.floor(d)) d.toInt().toString() else d.toString()
+        val tank = field("Tank size (L)", n(s.tankL))
+        val per = field("Highway fuel use at 100 km/h (L/100 km)", n(s.per100))
+        val res = field("Refuel before the tank drops below (%)", n(s.reservePct))
+        val price = field("Fuel price ($ per L)", n(s.price))
+        val every = field("Take a break every (minutes of driving)", "${s.breakEveryMin}")
+        val len = field("Break length (minutes)", "${s.breakMin}")
+        val fill = field("Fuel stop length (minutes)", "${s.fuelMin}")
+        AlertDialog.Builder(this).setTitle("Truck and breaks").setView(ScrollView(this).apply { addView(box) })
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save") { _, _ ->
+                fun EditText.d(def: Double, lo: Double, hi: Double) = (text.toString().toDoubleOrNull() ?: def).coerceIn(lo, hi)
+                TripEngine.updateSettings(Settings(
+                    tank.d(s.tankL, 20.0, 400.0), per.d(s.per100, 4.0, 60.0), res.d(s.reservePct, 0.0, 60.0), price.d(s.price, 0.1, 10.0),
+                    every.d(s.breakEveryMin.toDouble(), 20.0, 600.0).toInt(), len.d(s.breakMin.toDouble(), 0.0, 180.0).toInt(),
+                    fill.d(s.fuelMin.toDouble(), 0.0, 60.0).toInt(),
+                ))
+            }.show()
+    }
+
+    // ---- updating ----
+
+    private fun update() {
+        when (Updater.shizukuState()) {
+            Updater.ShizukuState.NOT_RUNNING -> return toast("Start Shizuku first, then try again")
+            Updater.ShizukuState.NEEDS_PERMISSION -> {
+                rikka.shizuku.Shizuku.requestPermission(Updater.SHIZUKU_REQUEST)
+                return toast("Allow Shizuku, then tap again")
+            }
+            else -> Unit
+        }
+        toast("Checking for an update")
+        io.execute {
+            try {
+                val r = Updater.latest()
+                if (r.versionCode <= Updater.installedVersion(this)) return@execute main.post { toast("You have the latest version") }.let { }
+                main.post { toast("Installing version 1.${r.versionCode}") }
+                Updater.downloadAndInstall(this, r) { }
+            } catch (e: Exception) {
+                main.post { toast("Update failed: ${e.message}") }
+            }
+        }
+    }
+
+    // ---- view helpers ----
+
+    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+
+    private fun hideKeyboard() =
+        getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(search.windowToken, 0)
+
+    private fun box(color: Int, radius: Int) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(radius).toFloat()
+    }
+
+    private fun ripple(d: GradientDrawable?) = RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), d, d ?: box(-1, 8))
+
+    private fun label(s: String, size: Float, color: Int, strong: Boolean = false) = TextView(this).apply {
+        text = s
+        textSize = size
+        setTextColor(color)
+        if (strong) typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+    }
+
+    private fun note(s: String, color: Int): View = label(s, 14f, color).apply {
+        background = box(0xFF16212C.toInt(), 10)
+        setPadding(dp(12), dp(10), dp(12), dp(10))
+        layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(8) }
+    }
+
+    private fun button(s: String, main: Boolean, f: () -> Unit) = Button(this).apply {
+        text = s
+        isAllCaps = false
+        textSize = 15f
+        stateListAnimator = null
+        minHeight = dp(48)
+        setPadding(dp(12), 0, dp(12), 0)
+        setTextColor(if (main) 0xFF06121C.toInt() else Ink.TEXT)
+        background = ripple(box(if (main) Ink.ROUTE else 0xFF22313F.toInt(), 12))
+        setOnClickListener { f() }
+    }
+
+    private fun row(vararg v: View) = LinearLayout(this).apply {
+        v.forEachIndexed { i, x ->
+            addView(x, LinearLayout.LayoutParams(0, dp(50), 1f).apply { if (i > 0) leftMargin = dp(8) })
+        }
+    }
+
+    private fun View.pad(l: Int, t: Int, r: Int, b: Int) = apply { setPadding(dp(l), dp(t), dp(r), dp(b)) }
+
+    companion object {
+        /** Google Maps' documented directions link. The starting point is left out, so it uses "your location". */
+        fun mapsUrl(dest: Place, stops: List<LatLon>): String {
+            val w = if (stops.isEmpty()) "" else "&waypoints=" + Uri.encode(stops.joinToString("|") { "${it.lat},${it.lon}" })
+            return "https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=${dest.lat},${dest.lon}$w"
+        }
+    }
+}
+
+/** The route map on the phone: drag, pinch, double-tap to go back to the whole route. */
+class TripMapView(c: Context) : View(c) {
+    private val tiles = TileStore(c) { invalidate() }
+    private val ren = TripRenderer(tiles)
+    var free = false
+    private var fitFor: Any? = null
+
+    private val scale = ScaleGestureDetector(c, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScale(d: ScaleGestureDetector): Boolean {
+            free = true
+            ren.cam.zoom = (ren.cam.zoom + ln(d.scaleFactor.toDouble()) / ln(2.0)).coerceIn(3.0, 16.0)
+            invalidate()
+            return true
+        }
+    })
+    private val drag = GestureDetector(c, object : GestureDetector.SimpleOnGestureListener() {
+        override fun onDown(e: MotionEvent) = true
+        override fun onScroll(a: MotionEvent?, b: MotionEvent, dx: Float, dy: Float): Boolean {
+            free = true
+            val k = ren.cam.size(ren.tileSize())
+            ren.cam.x += dx / k
+            ren.cam.y = (ren.cam.y + dy / k).coerceIn(0.0, 1.0)
+            invalidate()
+            return true
+        }
+
+        override fun onDoubleTap(e: MotionEvent): Boolean {
+            free = false
+            invalidate()
+            return true
+        }
+    })
+
+    init {
+        tiles.trim()
+    }
+
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        scale.onTouchEvent(e)
+        if (!scale.isInProgress) drag.onTouchEvent(e)
+        return true
+    }
+
+    override fun onDraw(c: Canvas) {
+        val d = resources.displayMetrics.density
+        ren.dp = d
+        val t = TripEngine.trip
+        if (t?.route !== fitFor) {
+            fitFor = t?.route
+            free = false
+        }
+        if (!free) {
+            val pts = t?.route?.pts?.let { p -> p.filterIndexed { i, _ -> i % (p.size / 400).coerceAtLeast(1) == 0 } + p.last() }
+            if (pts != null) ren.cam.fit(pts, RectF(34 * d, 34 * d, width - 34 * d, height - 30 * d), width, height, ren.tileSize())
+            else TripEngine.here?.let { ren.cam.fit(listOf(it), RectF(0f, 0f, width.toFloat(), height.toFloat()), width, height, ren.tileSize(), 9.0) }
+        }
+        ren.map(c, width, height, RectF(0f, 0f, width.toFloat(), height.toFloat()))
+        ren.route(c, width, height, TripEngine)
+    }
+
+    fun close() = tiles.close()
+}

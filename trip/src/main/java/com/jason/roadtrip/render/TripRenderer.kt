@@ -1,0 +1,433 @@
+package com.jason.roadtrip.render
+
+import android.graphics.Canvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Typeface
+import com.jason.roadtrip.Trip
+import com.jason.roadtrip.TripEngine
+import com.jason.roadtrip.core.Itinerary
+import com.jason.roadtrip.core.LatLon
+import com.jason.roadtrip.core.Pace
+import com.jason.roadtrip.core.Risk
+import com.jason.roadtrip.core.Wx
+import com.jason.roadtrip.core.WxPoint
+import kotlin.math.PI
+import kotlin.math.atan
+import kotlin.math.floor
+import kotlin.math.ln
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.sinh
+import kotlin.math.tan
+
+/** Web-Mercator camera. World coordinates run 0..1 on both axes. */
+class Camera {
+    var x = 0.27
+    var y = 0.34
+    var zoom = 4.0
+
+    fun size(tile: Float) = 2.0.pow(zoom) * tile
+
+    companion object {
+        fun wx(lon: Double) = (lon + 180) / 360
+        fun wy(lat: Double): Double {
+            val r = Math.toRadians(lat)
+            return (1 - ln(tan(r) + 1 / kotlin.math.cos(r)) / PI) / 2
+        }
+
+        fun lat(y: Double) = Math.toDegrees(atan(sinh(PI * (1 - 2 * y))))
+    }
+
+    /** Fits points into [box] of a view that is [w] x [h]. */
+    fun fit(pts: List<LatLon>, box: RectF, w: Int, h: Int, tile: Float, maxZoom: Double = 12.0) {
+        if (pts.isEmpty() || box.width() <= 0 || box.height() <= 0) return
+        val x0 = pts.minOf { wx(it.lon) }
+        val x1 = pts.maxOf { wx(it.lon) }
+        val y0 = pts.minOf { wy(it.lat) }
+        val y1 = pts.maxOf { wy(it.lat) }
+        val s = min(box.width() / max(x1 - x0, 1e-7), box.height() / max(y1 - y0, 1e-7))
+        zoom = (ln(s / tile) / ln(2.0)).coerceIn(3.0, maxZoom)
+        val k = size(tile)
+        x = (x0 + x1) / 2 + (w / 2f - box.centerX()) / k
+        y = (y0 + y1) / 2 + (h / 2f - box.centerY()) / k
+    }
+}
+
+/**
+ * Draws the trip: dark map, route coloured by the weather, stops, and (on the car screen) the pace
+ * meter and the timeline. [dp] scales everything; the phone and the car use the same drawing.
+ */
+class TripRenderer(private val tiles: TileStore) {
+    val cam = Camera()
+    var dp = 1f
+    private val tile get() = 256f * max(1f, dp * .9f)
+
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val bold = Typeface.create("sans-serif-medium", Typeface.BOLD)
+    private val plain = Typeface.create("sans-serif", Typeface.NORMAL)
+    private val r = RectF()
+    private val path = Path()
+
+    /** Turns OpenStreetMap's light tiles into a quiet dark map, so the route is what stands out. */
+    private val dark = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+        val m = ColorMatrix().apply { setSaturation(.25f) }
+        m.postConcat(ColorMatrix(floatArrayOf(
+            -.62f, 0f, 0f, 0f, 172f,
+            0f, -.62f, 0f, 0f, 180f,
+            0f, 0f, -.62f, 0f, 190f,
+            0f, 0f, 0f, 1f, 0f,
+        )))
+        colorFilter = ColorMatrixColorFilter(m)
+    }
+
+    fun tileSize() = tile
+
+    // ---- map ----
+
+    fun map(c: Canvas, w: Int, h: Int, creditBox: RectF) {
+        c.drawColor(Ink.BG)
+        val z = floor(cam.zoom + .15).toInt().coerceIn(2, 17)
+        val n = 1 shl z
+        val size = cam.size(tile)
+        val ts = size / n
+        val left = cam.x * size - w / 2.0
+        val top = cam.y * size - h / 2.0
+        val src = Rect()
+        for (ty in floor(top / ts).toInt()..floor((top + h) / ts).toInt()) {
+            if (ty !in 0 until n) continue
+            for (tx in floor(left / ts).toInt()..floor((left + w) / ts).toInt()) {
+                val wrapped = Math.floorMod(tx, n)
+                r.set((tx * ts - left).toFloat(), (ty * ts - top).toFloat(), ((tx + 1) * ts - left).toFloat(), ((ty + 1) * ts - top).toFloat())
+                val b = tiles.get(z, wrapped, ty)
+                if (b != null) {
+                    c.drawBitmap(b, null, r, dark)
+                    continue
+                }
+                for (up in 1..4) {
+                    if (z - up < 0) break
+                    val q = tiles.peek(z - up, wrapped shr up, ty shr up) ?: continue
+                    val f = q.width shr up
+                    if (f < 1) break
+                    val sx = (wrapped and ((1 shl up) - 1)) * f
+                    val sy = (ty and ((1 shl up) - 1)) * f
+                    src.set(sx, sy, sx + f, sy + f)
+                    c.drawBitmap(q, src, r, dark)
+                    break
+                }
+            }
+        }
+        text(10f, Ink.DIM, false)
+        p.textAlign = Paint.Align.RIGHT
+        c.drawText("© OpenStreetMap", creditBox.right - 6 * dp, creditBox.bottom - 6 * dp, p)
+        p.textAlign = Paint.Align.LEFT
+    }
+
+    private fun sx(lon: Double, size: Double, w: Int) = ((Camera.wx(lon) - cam.x) * size + w / 2.0).toFloat()
+    private fun sy(lat: Double, size: Double, h: Int) = ((Camera.wy(lat) - cam.y) * size + h / 2.0).toFloat()
+
+    fun route(c: Canvas, w: Int, h: Int, e: TripEngine) {
+        val t = e.trip
+        val size = cam.size(tile)
+        if (t != null) {
+            val from = e.kmNow
+            line(c, t, 0.0, from, w, h, size, 0xFF5A6875.toInt(), 3f)
+            line(c, t, from, t.route.totalKm, w, h, size, 0xFF08111A.toInt(), 8.5f)
+            for ((a, b, risk) in bands(e)) line(c, t, a, b, w, h, size, Ink.risk(risk), 5f)
+            e.plan?.stops?.filter { it.km > from }?.forEach { s ->
+                val x = sx(s.lon, size, w)
+                val y = sy(s.lat, size, h)
+                disc(c, x, y, 11f, Ink.PANEL, Ink.TEXT)
+                if (s.fuel) Icons.pump(c, x, y, 13 * dp, Ink.TEXT, Ink.PANEL) else Icons.cup(c, x, y, 13 * dp, Ink.TEXT)
+            }
+            val x = sx(t.dest.lon, size, w)
+            val y = sy(t.dest.lat, size, h)
+            disc(c, x, y, 12f, Ink.TEXT, Ink.BG)
+            Icons.flag(c, x, y, 14 * dp, Ink.BG)
+        }
+        val me = e.here ?: return
+        val x = sx(me.lon, size, w)
+        val y = sy(me.lat, size, h)
+        disc(c, x, y, 9f, Ink.ROUTE, 0xFFFFFFFF.toInt())
+        if (!e.heading.isNaN()) {
+            c.save()
+            c.rotate(e.heading.toFloat(), x, y)
+            path.reset()
+            path.moveTo(x, y - 20 * dp)
+            path.lineTo(x - 7 * dp, y - 11 * dp)
+            path.lineTo(x + 7 * dp, y - 11 * dp)
+            path.close()
+            p.style = Paint.Style.FILL
+            p.color = 0xFFFFFFFF.toInt()
+            c.drawPath(path, p)
+            c.restore()
+        }
+    }
+
+    private fun disc(c: Canvas, x: Float, y: Float, rad: Float, fill: Int, ring: Int) {
+        p.style = Paint.Style.FILL
+        p.color = ring
+        c.drawCircle(x, y, (rad + 2) * dp, p)
+        p.color = fill
+        c.drawCircle(x, y, rad * dp, p)
+    }
+
+    private fun line(c: Canvas, t: Trip, a: Double, b: Double, w: Int, h: Int, size: Double, color: Int, width: Float) {
+        if (b - a < 0.05) return
+        val rt = t.route
+        path.reset()
+        val s = rt.pointAt(a)
+        var lx = sx(s.lon, size, w)
+        var ly = sy(s.lat, size, h)
+        path.moveTo(lx, ly)
+        for (i in rt.index(a) + 1..rt.index(b)) {
+            val x = sx(rt.pts[i].lon, size, w)
+            val y = sy(rt.pts[i].lat, size, h)
+            if (kotlin.math.abs(x - lx) + kotlin.math.abs(y - ly) < 1.5f) continue
+            path.lineTo(x, y)
+            lx = x
+            ly = y
+        }
+        val e = rt.pointAt(b)
+        path.lineTo(sx(e.lon, size, w), sy(e.lat, size, h))
+        p.style = Paint.Style.STROKE
+        p.strokeCap = Paint.Cap.ROUND
+        p.strokeJoin = Paint.Join.ROUND
+        p.strokeWidth = width * dp
+        p.color = color
+        c.drawPath(path, p)
+    }
+
+    // ---- timeline ----
+
+    /** Weather along the bottom, with stops on the line: here on the left, the destination on the right. */
+    fun timeline(c: Canvas, box: RectF, e: TripEngine) {
+        val t = e.trip ?: return
+        val pl = e.plan ?: return
+        panel(c, box)
+        val end = t.route.totalKm
+        val from = e.kmNow
+        val span = max(end - from, .1)
+        val x0 = box.left + 30 * dp
+        val x1 = box.right - 42 * dp
+        val y = box.bottom - 18 * dp
+        fun x(km: Double) = (x0 + (km - from) / span * (x1 - x0)).toFloat()
+
+        p.style = Paint.Style.STROKE
+        p.strokeCap = Paint.Cap.BUTT
+        p.strokeWidth = 6 * dp
+        for ((a, b, risk) in bands(e)) {
+            p.color = Ink.risk(risk)
+            c.drawLine(x(a), y, x(b), y, p)
+        }
+        for (s in pl.stops) {
+            if (s.km <= from) continue
+            disc(c, x(s.km), y, 9f, Ink.PANEL, Ink.TEXT)
+            if (s.fuel) Icons.pump(c, x(s.km), y, 11 * dp, Ink.TEXT, Ink.PANEL) else Icons.cup(c, x(s.km), y, 11 * dp, Ink.TEXT)
+        }
+        disc(c, x0, y, 5f, Ink.ROUTE, 0xFFFFFFFF.toInt())
+        disc(c, x1, y, 9f, Ink.TEXT, Ink.BG)
+        Icons.flag(c, x1, y, 11 * dp, Ink.BG)
+
+        // One weather reading per slot, evenly spread, always including here and the destination.
+        val slots = floor((x1 - x0) / (84 * dp)).toInt().coerceIn(1, 7)
+        for (i in 0..slots) {
+            val km = from + span * i / slots
+            val w = t.wxNear(km) ?: continue
+            val at = pl.etaAt(km)
+            val v = w.at(if (e.wxNow) e.now() else at)
+            val cx = x(km)
+            text(12.5f, Ink.DIM, false)
+            p.textAlign = Paint.Align.CENTER
+            c.drawText(e.time(at, w.utcOffsetSec).substringAfterLast("day ").let { short(it) }, cx, box.top + 17 * dp, p)
+            if (v == null) {
+                c.drawText("–", cx, box.top + 42 * dp, p)
+                continue
+            }
+            Icons.sky(c, v.sky, v.day, cx - 13 * dp, box.top + 34 * dp, 24 * dp)
+            text(16f, if (v.risk == Risk.OK) Ink.TEXT else Ink.risk(v.risk), true)
+            p.textAlign = Paint.Align.LEFT
+            c.drawText(v.temp, cx + 2 * dp, box.top + 40 * dp, p)
+        }
+        p.textAlign = Paint.Align.LEFT
+    }
+
+    /** "Wed 3:40 PM" reads better as "3:40 PM" in a narrow slot. */
+    private fun short(s: String) = s.split(" ").let { if (it.size == 3) it.drop(1).joinToString(" ") else s }
+
+    // ---- pace ----
+
+    /** Speed against the limit, and what it's worth over the rest of the drive. */
+    fun pace(c: Canvas, box: RectF, e: TripEngine) {
+        val t = e.trip ?: return
+        val pl = e.plan ?: return
+        panel(c, box)
+        val limit = t.route.limitAt(e.kmNow)
+        val v = if (e.speed.isNaN()) 0.0 else e.speed
+        val cx = box.centerX()
+        val pc = e.pace
+        val rad = min(box.width() * .36f, box.height() * .3f)
+        val cy = box.top + rad + 14 * dp
+
+        // Dial: 40 km/h either side of the limit, blue up to it, amber then red past it.
+        val lo = if (limit.isNaN()) 0.0 else max(0.0, limit - 40)
+        val hi = if (limit.isNaN()) 140.0 else limit + 40
+        fun ang(k: Double) = (150 + 240 * ((k - lo) / (hi - lo)).coerceIn(0.0, 1.0)).toFloat()
+        r.set(cx - rad, cy - rad, cx + rad, cy + rad)
+        p.style = Paint.Style.STROKE
+        p.strokeCap = Paint.Cap.BUTT
+        p.strokeWidth = 8 * dp
+        p.color = Ink.LINE
+        c.drawArc(r, 150f, 240f, false, p)
+        if (v > 3) {
+            p.color = Ink.ROUTE
+            val top = if (limit.isNaN()) v else min(v, limit)
+            c.drawArc(r, 150f, ang(top) - 150f, false, p)
+            if (!limit.isNaN() && v > limit) {
+                p.color = if (v > limit + 15) Ink.RED else Ink.AMBER
+                c.drawArc(r, ang(limit), ang(v) - ang(limit), false, p)
+            }
+        }
+        if (!limit.isNaN()) {
+            val a = Math.toRadians(ang(limit).toDouble())
+            p.color = 0xFFFFFFFF.toInt()
+            p.strokeWidth = 3 * dp
+            val ca = Math.cos(a).toFloat()
+            val sa = Math.sin(a).toFloat()
+            c.drawLine(cx + ca * (rad - 7 * dp), cy + sa * (rad - 7 * dp), cx + ca * (rad + 7 * dp), cy + sa * (rad + 7 * dp), p)
+        }
+        p.textAlign = Paint.Align.CENTER
+        text(rad / dp * .72f, Ink.TEXT, true)
+        c.drawText(if (e.speed.isNaN()) "–" else "${Math.round(v)}", cx, cy + rad * .2f, p)
+        text(12.5f, Ink.DIM, false)
+        c.drawText(if (limit.isNaN()) "km/h" else "limit ${limit.toInt()}", cx, cy + rad * .55f, p)
+
+        var y = cy + rad + 14 * dp
+        val lines = paceLines(pc, e, pl)
+        for ((i, l) in lines.withIndex()) {
+            if (y > box.bottom - 8 * dp) break
+            text(if (i == 0) 18f else 14f, l.second, i == 0)
+            fitText(l.first, box.width() - 16 * dp)
+            c.drawText(l.first, cx, y, p)
+            y += (if (i == 0) 20 else 18) * dp
+        }
+        p.textAlign = Paint.Align.LEFT
+    }
+
+    companion object {
+        /** The words under the dial. Kept apart from the drawing so they can be tested. */
+        fun paceLines(pc: Pace?, e: TripEngine, pl: Itinerary): List<Pair<String, Int>> {
+            val left = "${(pl.route.totalKm - e.kmNow).toInt()} km to go"
+            if (pc == null) return listOf(left to Ink.TEXT, "Fuel ${e.fuelPct()?.toInt() ?: 100}%" to Ink.DIM)
+            val gain = Pace.minutesText(pc.minutes)
+            val cost = TripEngine.money(pc.cost)
+            val stop = if (pc.extraStops > 0) " + a fuel stop" else ""
+            return if (pc.whatIf) listOf(
+                "Good pace" to Ink.GREEN,
+                "10 over saves $gain" to Ink.DIM,
+                "and costs $cost$stop" to Ink.DIM,
+            ) else if (pc.extraStops > 0 && pc.netMinutes <= 1) listOf(
+                "${pc.overKmh} over gains nothing" to Ink.AMBER,
+                "The extra fuel stop" to Ink.TEXT,
+                "eats the $gain" to Ink.TEXT,
+            ) else listOf(
+                "${pc.overKmh} over" to Ink.AMBER,
+                "Arrive $gain sooner" to Ink.TEXT,
+                "for $cost$stop" to Ink.TEXT,
+            )
+        }
+
+        /** Route pieces with the weather risk that applies to each, half-way between forecast points. */
+        fun bands(e: TripEngine): List<Triple<Double, Double, Risk?>> {
+            val t = e.trip ?: return emptyList()
+            val pl = e.plan ?: return emptyList()
+            val end = t.route.totalKm
+            val pts = t.wx.filter { it.km >= e.kmNow - 40 }
+            if (pts.isEmpty()) return listOf(Triple(e.kmNow, end, null))
+            val out = ArrayList<Triple<Double, Double, Risk?>>()
+            for ((i, w) in pts.withIndex()) {
+                val a = if (i == 0) e.kmNow else max(e.kmNow, (pts[i - 1].km + w.km) / 2)
+                val b = if (i == pts.size - 1) end else (w.km + pts[i + 1].km) / 2
+                if (b <= a) continue
+                val risk = wxFor(e, w, pl)?.risk
+                val last = out.lastOrNull()
+                if (last != null && last.third == risk) out[out.size - 1] = Triple(last.first, b, risk)
+                else out += Triple(a, b, risk)
+            }
+            return out
+        }
+
+        fun wxFor(e: TripEngine, w: WxPoint, pl: Itinerary): Wx? = w.at(if (e.wxNow) e.now() else pl.etaAt(w.km))
+    }
+
+    // ---- arrival ----
+
+    /** Top line on the car screen: when you get there and what it's like. */
+    fun arrival(c: Canvas, box: RectF, e: TripEngine) {
+        val t = e.trip ?: return
+        val pl = e.plan ?: return
+        panel(c, box)
+        val w = t.wx.lastOrNull()
+        val at = pl.arrival
+        val wx = w?.at(at)
+        text(17f, Ink.TEXT, true)
+        val a = "${t.dest.name}  ${e.time(at, t.offsetAt(t.route.totalKm))}"
+        val room = box.width() - (if (wx != null) 220 else 20) * dp
+        fitText(a, room)
+        c.drawText(a, box.left + 10 * dp, box.centerY() + 6 * dp, p)
+        if (wx != null) {
+            text(15f, if (wx.risk == Risk.OK) Ink.TEXT else Ink.risk(wx.risk), true)
+            val s = "${wx.temp} ${wx.label}"
+            fitText(s, 160 * dp)
+            p.textAlign = Paint.Align.RIGHT
+            c.drawText(s, box.right - 10 * dp, box.centerY() + 5 * dp, p)
+            val tw = p.measureText(s)
+            p.textAlign = Paint.Align.LEFT
+            Icons.sky(c, wx.sky, wx.day, box.right - tw - 26 * dp, box.centerY(), 22 * dp)
+        }
+    }
+
+    fun message(c: Canvas, box: RectF, title: String, body: String) {
+        p.textAlign = Paint.Align.CENTER
+        text(22f, Ink.TEXT, true)
+        fitText(title, box.width() - 30 * dp)
+        c.drawText(title, box.centerX(), box.centerY() - 8 * dp, p)
+        text(15f, Ink.DIM, false)
+        fitText(body, box.width() - 30 * dp)
+        c.drawText(body, box.centerX(), box.centerY() + 20 * dp, p)
+        p.textAlign = Paint.Align.LEFT
+    }
+
+    fun pill(c: Canvas, x: Float, y: Float, s: String) {
+        text(14f, Ink.TEXT, false)
+        val w = p.measureText(s) + 20 * dp
+        r.set(x, y, x + w, y + 28 * dp)
+        p.color = Ink.PANEL
+        c.drawRoundRect(r, 14 * dp, 14 * dp, p)
+        p.color = Ink.TEXT
+        c.drawText(s, x + 10 * dp, y + 19 * dp, p)
+    }
+
+    private fun panel(c: Canvas, box: RectF) {
+        p.style = Paint.Style.FILL
+        p.color = Ink.PANEL
+        c.drawRoundRect(box, 12 * dp, 12 * dp, p)
+    }
+
+    private fun text(sp: Float, color: Int, strong: Boolean) {
+        p.style = Paint.Style.FILL
+        p.textSize = sp * dp
+        p.color = color
+        p.typeface = if (strong) bold else plain
+    }
+
+    private fun fitText(s: String, room: Float) {
+        val w = p.measureText(s)
+        if (w > room && w > 0) p.textSize *= max(.6f, room / w)
+    }
+}

@@ -39,3 +39,7 @@ GitHub Actions builds every push and publishes `main` to the
 2. Open it once on the phone and allow location.
 3. Later: tap `⟳` in the app. It downloads the new build and installs it through Shizuku with
    the Play Store installer record, no uninstall needed.
+
+## Also in this repo
+
+- [Road Trip](trip/README.md): route weather, fuel and break stops, and a pace meter for long drives.
