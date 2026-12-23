@@ -40,7 +40,8 @@ object Ahead {
             r.road.ifEmpty { null }, if (near.isEmpty()) null else if (km >= 2) "from near $near" else "near $near",
             if (km >= 2) "for ${km.toInt()} km" else null,
         ).joinToString(" ").replaceFirstChar { it.uppercase() }
-        if (r.updated > 0) bits += "Reported ${e.time(r.updated, t.offsetAt(r.from))}"
+        if (r.updated > 0) bits += "Reported " + if (r.updated % 86400 == 0L) java.time.LocalDate.ofEpochDay(r.updated / 86400).format(java.time.format.DateTimeFormatter.ofPattern("MMM d", java.util.Locale.CANADA)).replace(".", "")
+            else e.time(r.updated, t.offsetAt(r.from))
         return bits.filter { it.isNotEmpty() }.joinToString(". ") + "."
     }
 

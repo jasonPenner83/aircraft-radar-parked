@@ -14,14 +14,17 @@ import org.json.JSONObject
  * interfaces want a registered key; Esri Canada republishes them as open map layers every 15 minutes.
  */
 object Roads {
+    /** Some provinces date their reports by the day only, so this leaves room for that. */
+    private const val MAX_AGE = 2 * 86400L
     private const val BASE = "https://services.arcgis.com/wjcPoefzjpzCgffS/ArcGIS/rest/services"
 
-    class Province(val name: String, val service: String, val west: Double, val east: Double)
+    /** [direct] is the province's own interface, where it answers without a key. */
+    class Province(val name: String, val service: String, val west: Double, val east: Double, val direct: String? = null)
 
     /** Rough east-west extents. An overlap only costs an extra question. */
     val PROVINCES = listOf(
         Province("Manitoba", "Manitoba_511", -102.1, -95.1),
-        Province("Saskatchewan", "Saskatchewan_Highway_Hotline", -110.1, -101.3),
+        Province("Saskatchewan", "Saskatchewan_Highway_Hotline", -110.1, -101.3, "https://hotline.gov.sk.ca/api/v2/get"),
         Province("Alberta", "Alberta511", -120.1, -109.9),
         Province("Ontario", "Ontario_511", -95.3, -74.3),
     )
@@ -33,11 +36,57 @@ object Roads {
         val all = along(route)
         val roads = ArrayList<Road>()
         val missing = ArrayList<String>()
-        for (v in all) runCatching { roads += parse(fetch(v, route), route, now) }.onFailure {
+        for (v in all) runCatching { roads += read(v, route, now) }.onFailure {
             android.util.Log.w("RoadTrip", "${v.service}: ${it.message}")
             missing += v.name
         }
         return if (all.isNotEmpty() && missing.size == all.size) null else RoadReport(now, merge(roads), missing)
+    }
+
+    /** Throws when a province's reports are out of date: an old "bare" is worse than nothing. */
+    private fun read(v: Province, route: Route, now: Long): List<Road> {
+        if (v.direct != null) runCatching { return parse(fresh(direct(v.direct), now), route, now) }
+            .onFailure { android.util.Log.w("RoadTrip", "${v.direct}: ${it.message}") }
+        return parse(fresh(fetch(v, route), now), route, now)
+    }
+
+    /** Checks that some condition was updated in the last two days, and drops conditions older than that. */
+    fun fresh(bodies: List<String>, now: Long): List<String> {
+        var conditions = 0
+        var recent = 0
+        val out = bodies.map { body ->
+            val o = JSONObject(body)
+            val fs = o.getJSONArray("features")
+            val keep = (0 until fs.length()).map { fs.getJSONObject(it) }.filter {
+                val p = it.getJSONObject("properties")
+                if (primary(p).isEmpty()) return@filter true
+                conditions++
+                (time(p.any("LastUpdated")) > now - MAX_AGE).also { ok -> if (ok) recent++ }
+            }
+            o.put("features", JSONArray(keep)).toString()
+        }
+        if (conditions > 0 && recent == 0) throw java.io.IOException("reports are out of date")
+        return out
+    }
+
+    /** The province's own lists, reshaped to look like the map layers. */
+    internal fun direct(base: String): List<String> = listOf("winterroads", "event").map { what ->
+        reshape(Http.get("$base/$what?format=json"))
+    }
+
+    internal fun reshape(body: String): String {
+        val a = JSONArray(body)
+        val fs = JSONArray()
+        for (i in 0 until a.length()) {
+            val p = a.getJSONObject(i)
+            val line = p.any("EncodedPolyline")
+            val g = JSONObject()
+            if (line.isNotEmpty()) g.put("type", "LineString").put("coordinates", JSONArray(Geo.decodePolyline(line, 1e5).map { JSONArray().put(it.lon).put(it.lat) }))
+            else if (p.has("Latitude")) g.put("type", "Point").put("coordinates", JSONArray().put(p.getDouble("Longitude")).put(p.getDouble("Latitude")))
+            else continue
+            fs.put(JSONObject().put("geometry", g).put("properties", p))
+        }
+        return JSONObject().put("features", fs).toString()
     }
 
     /** The condition and event layers near the route, as GeoJSON. */
@@ -67,6 +116,7 @@ object Roads {
 
     /** Times come as Unix seconds, milliseconds or an ISO date. 0 = not given. */
     fun time(s: String): Long {
+        if (Regex("\\d{4}-\\d\\d-\\d\\d").matches(s)) return java.time.LocalDate.parse(s).toEpochDay() * 86400
         s.toDoubleOrNull()?.toLong()?.let { return if (it > 100_000_000_000L) it / 1000 else it }
         return runCatching { java.time.OffsetDateTime.parse(s).toEpochSecond() }.getOrDefault(0L)
     }
@@ -77,20 +127,26 @@ object Roads {
             val f = fs.getJSONObject(i)
             val p = f.optJSONObject("properties") ?: return@mapNotNull null
             val g = f.optJSONObject("geometry") ?: return@mapNotNull null
-            if (p.has("Primary_Condition")) condition(p, g, route) else event(p, g, route, now)
+            if (primary(p).isNotEmpty()) condition(p, g, route) else event(p, g, route, now)
         }
     }
 
+    private fun primary(p: JSONObject) = p.any("Primary_Condition", "Primary Condition", "PrimaryCondition", "Condition")
+
+    /** Alberta shortens its words: "Ptly Cvd Snw". */
+    private val SHORT = mapOf("cvd" to "covered", "ptly" to "partly", "snw" to "snow", "pckd" to "packed", "trvl" to "travel", "rcmnd" to "recommended", "vis" to "visibility")
+    fun plain(s: String) = s.split(" ").joinToString(" ") { SHORT[it.lowercase()] ?: it }.trim().replaceFirstChar { it.uppercase() }
+
     private fun condition(p: JSONObject, g: JSONObject, route: Route): Road? {
-        val primary = p.any("Primary_Condition")
+        val primary = plain(primary(p))
         val low = primary.lowercase()
         if (low.isEmpty() || "not available" in low || "no report" in low || "seasonal" in low) return null
         val (a, b) = stretch(points(g), route) ?: return null
-        val more = p.any("Secondary_Conditions").split(",").map { it.trim() }.filter { it.isNotEmpty() && !it.equals("none", true) }
+        val more = p.any("Secondary_Conditions", "Secondary Conditions", "SecondaryConditions").trim('[', ']').split(",").map { plain(it.trim().trim('"')) }.filter { it.isNotEmpty() && !it.equals("none", true) }
         val seen = p.any("Visibility")
         val poor = seen.contains("poor", true) || seen.contains("reduced", true)
         val risk = when {
-            "closed" in low || "not recommended" in low || "impass" in low -> Risk.SEVERE
+            "closed" in low || "not recommended" in low || "impass" in low || ("travel" in low && "not" in low) -> Risk.SEVERE
             low.startsWith("bare") || low.startsWith("dry") || low.startsWith("wet") || low.startsWith("good") -> if (poor) Risk.CAUTION else Risk.OK
             else -> Risk.CAUTION
         }

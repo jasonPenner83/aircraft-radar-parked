@@ -518,6 +518,14 @@ class CoreTest {
         val p = RoadReport(1_800_000_000L, l, listOf("Alberta"))
         assertTrue(p.summary(0.0, r.totalKm).contains("bare 100 km, partly covered 80 km"))
         assertEquals(1_800_000_000L, Roads.time("1800000000000"))
+        // Reports from last winter are not used, whatever they say.
+        val old = JSONObject().put("features", JSONArray(listOf(feature("LineString", line(0.0, 100.0), "Primary_Condition" to "Bare", "LastUpdated" to "2025-12-16")))).toString()
+        org.junit.Assert.assertThrows(java.io.IOException::class.java) { Roads.fresh(listOf(old), 1_800_000_000L) }
+        assertEquals("Partly covered snow", Roads.plain("Ptly Cvd Snw"))
+        val own = JSONArray(listOf(JSONObject().put("Primary Condition", "Closed").put("Secondary Conditions", JSONArray(listOf("Ice"))).put("LastUpdated", 1_800_000_000L)
+            .put("EncodedPolyline", Geo.encodePolyline((0..20).map { r.pointAt(300 + it * 2.0) }, 1e5)))).toString()
+        val shut = Roads.parse(Roads.fresh(listOf(Roads.reshape(own)), 1_800_000_000L), r, 1_800_000_000L).single()
+        assertTrue(shut.closed && shut.more == listOf("Ice"))
         // Kept with the trip, and carried to a new route.
         val t = Fake.trip(1_800_000_000L).copy(report = p)
         val u = TripJson.read(JSONObject(TripJson.write(t).toString()))

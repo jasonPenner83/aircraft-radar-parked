@@ -55,6 +55,8 @@ class LiveTest {
             }
             println("LIVE roads ${v.name} used:"); Roads.merge(Roads.parse(raw, on, System.currentTimeMillis() / 1000)).forEach { println("LIVE road $it") }
         }.onFailure { println("LIVE roads ${v.name} failed $it") }
+        for (u in listOf("winterroads", "event", "alerts")) println("LIVE direct $u " + runCatching { com.jason.roadtrip.net.Http.get("https://hotline.gov.sk.ca/api/v2/get/$u?format=json") }
+            .fold({ "${it.length} ${it.take(1500)}" }, { "failed $it ${(it as? com.jason.roadtrip.net.Http.Status)?.body?.take(200)}" }))
         val report = Roads.load(r, System.currentTimeMillis() / 1000)
         lap("roads: ${report?.summary(0.0, r.totalKm)}, missing ${report?.missing}")
         org.robolectric.shadows.ShadowLog.stream = System.out
