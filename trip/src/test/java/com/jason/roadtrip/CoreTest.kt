@@ -14,6 +14,7 @@ import com.jason.roadtrip.core.WxPoint
 import com.jason.roadtrip.net.Along
 import com.jason.roadtrip.net.Forecast
 import com.jason.roadtrip.net.MapsShare
+import com.jason.roadtrip.net.Place
 import com.jason.roadtrip.net.Router
 import com.jason.roadtrip.net.Search
 import org.json.JSONObject
@@ -247,6 +248,21 @@ class CoreTest {
         assertEquals(LatLon(49.8, -99.9), l[1].at)
         assertEquals(LatLon(50.44, -104.61), l[2].at)
         org.junit.Assert.assertThrows(java.io.IOException::class.java) { MapsShare.locate(r, null) { _, _ -> emptyList() } }
+    }
+
+    @Test fun aStartInAnotherCityIsNotTaken() {
+        val r = listOf(MapsShare.Point("12 Example St, Brandon, MB R7A 1A1", null, true), MapsShare.Point("Regina, SK", null, true))
+        val wrong = Place("Example Street", "Ottawa, Ontario, Canada", 45.4, -75.7)
+        val right = Place("12 Example Street", "Brandon, Manitoba, Canada", 49.84, -99.95)
+        val regina = Place("Regina", "Saskatchewan, Canada", 50.45, -104.6)
+        val near = LatLon(49.9, -99.9)
+        fun run(vararg streets: Place) = MapsShare.locate(r, near) { q, _ -> if (q.contains("Example")) streets.toList() else if (q.contains("Regina")) listOf(regina) else emptyList() }
+        assertEquals(49.84, run(wrong, right)[0].at!!.lat, 0.0)
+        // Nothing in the right city: use the phone's location, not Ontario.
+        assertNull(run(wrong)[0].at)
+        assertEquals(50.45, run(wrong)[1].at!!.lat, 0.0)
+        // No signal for the lookup isn't a reason to fail either.
+        assertNull(MapsShare.locate(r.take(1), near) { _, _ -> throw java.io.IOException("x") }[0].at)
     }
 
     @Test fun readsOtherDirectionLinks() {

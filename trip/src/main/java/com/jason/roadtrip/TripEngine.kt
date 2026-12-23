@@ -370,6 +370,19 @@ object TripEngine {
         change(t, left.toMutableList().apply { add(i, Via(p.name, p.lat, p.lon, true, night = night)) })
     }
 
+    /** How far the planned start is from the phone, before setting off. A big gap usually means a wrong start. */
+    fun startGapKm(): Double {
+        val t = trip ?: return 0.0
+        val p = here ?: return 0.0
+        return if (driving || kmNow > 1) 0.0 else Geo.km(p, t.route.pts.first())
+    }
+
+    /** Plans the same trip again from where the phone is. */
+    fun startHere() {
+        val t = trip ?: return
+        planTrip(t.dest, t.departEpoch, null, t.vias, t.arriveBy)
+    }
+
     fun removeStop(at: LatLon) {
         val t = trip ?: return
         change(t, t.vias.filter { it.km > kmNow && !(it.lat == at.lat && it.lon == at.lon) })

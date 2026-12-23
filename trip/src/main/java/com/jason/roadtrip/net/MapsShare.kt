@@ -109,11 +109,15 @@ object MapsShare {
 
     // ---- turning names into places ----
 
-    /** Fills in coordinates for points that came by name only. Throws when one can't be found. */
+    /**
+     * Fills in coordinates for points that came by name only. Throws when one can't be found, except the
+     * start: that falls back to null, meaning the phone's own location, which is where a shared route
+     * nearly always starts. A wrong guess there would move the whole trip.
+     */
     fun locate(route: List<Point>, near: LatLon?, find: (String, LatLon?) -> List<Place> = Search::find): List<Point> {
         var last = near
         return route.mapIndexed { i, p ->
-            val at = p.at ?: if (i == 0 && p.name == "Your location") null else {
+            val at = p.at ?: if (i == 0) start(p.name, near, find) else {
                 lookUp(p.name, last, find) ?: throw IOException("Couldn't find \"${p.name}\". Try dropping it from the route.")
             }
             last = at ?: last
@@ -121,11 +125,33 @@ object MapsShare {
         }
     }
 
+    private fun start(name: String, near: LatLon?, find: (String, LatLon?) -> List<Place>): LatLon? {
+        if (name == "Your location") return null
+        return runCatching { lookUp(name, near, find) }.getOrNull()
+    }
+
+    private val PROVINCES = mapOf(
+        "AB" to "Alberta", "BC" to "British Columbia", "MB" to "Manitoba", "NB" to "New Brunswick",
+        "NL" to "Newfoundland and Labrador", "NS" to "Nova Scotia", "NT" to "Northwest Territories", "NU" to "Nunavut",
+        "ON" to "Ontario", "PE" to "Prince Edward Island", "QC" to "Quebec", "SK" to "Saskatchewan", "YT" to "Yukon",
+    )
+
     /** Google writes "Business, 12 Street, City, MB R7A 1A1"; the search does better without some of that. */
     private fun lookUp(name: String, near: LatLon?, find: (String, LatLon?) -> List<Place>): LatLon? {
         val clean = name.replace(Regex("\\b[A-Z]\\d[A-Z] ?\\d[A-Z]\\d\\b"), "").replace(Regex("\\s+,|,\\s*$"), "").trim()
-        val tries = listOf(clean, clean.substringAfter(", ", "")).filter { it.isNotBlank() }.distinct()
-        for (q in tries) find(q, near).firstOrNull()?.let { return LatLon(it.lat, it.lon) }
+        val parts = clean.split(",").map { it.trim() }.filter { it.isNotEmpty() && it != "Canada" && it != "USA" }
+        val last = parts.lastOrNull() ?: return null
+        val province = PROVINCES[last] ?: last.takeIf { it in PROVINCES.values }
+        val town = if (parts.size < 2) null else if (province != null) parts[parts.size - 2] else last.takeIf { it.length > 2 }
+        // The search happily answers with a street of the same name in another city.
+        fun fits(p: Place): Boolean {
+            if (p.detail.isEmpty()) return true
+            val all = "${p.name}, ${p.detail}"
+            return (town == null || all.contains(town, true)) && (province == null || all.contains(province, true))
+        }
+        val tries = listOfNotNull(clean, clean.substringAfter(", ", ""), town?.let { if (province != null) "$it, $province" else it })
+            .filter { it.isNotBlank() }.distinct()
+        for (q in tries) find(q, near).firstOrNull { fits(it) }?.let { return LatLon(it.lat, it.lon) }
         return null
     }
 

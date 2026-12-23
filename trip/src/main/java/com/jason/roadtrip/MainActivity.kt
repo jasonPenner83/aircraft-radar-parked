@@ -250,7 +250,7 @@ class MainActivity : Activity() {
         map.invalidate()
         val e = TripEngine
         // Rebuild the list only when something in it changed, not on every GPS fix.
-        val key = "${e.busy}|${e.error}|${e.driving}|${e.trip?.hashCode()}|${e.plan?.hashCode()}|${e.wxNow}|${e.fuelPct()?.toInt()}|${e.truckAt}|${e.recents.size}"
+        val key = "${e.busy}|${e.error}|${e.driving}|${e.trip?.hashCode()}|${e.plan?.hashCode()}|${e.wxNow}|${e.fuelPct()?.toInt()}|${e.truckAt}|${e.recents.size}|${e.startGapKm() > 5}"
         if (key == lastKey) return
         lastKey = key
         body.removeAllViews()
@@ -271,6 +271,12 @@ class MainActivity : Activity() {
         body.addView(label("${total.toInt()} km, ${e.hm(road)} with ${e.hm(p.stopMinutes * 60.0)} of stops$sleep. " +
             "About ${p.fuelUsedL.toInt()} L (${e.money(p.fuelUsedL * e.settings.price)}). Traffic isn't included.", 14f, Ink.DIM).pad(0, 4, 0, 12))
 
+        val gap = e.startGapKm()
+        if (gap > 5 && e.busy == null) {
+            body.addView(note("This trip starts ${gap.toInt()} km from where you are.", Ink.AMBER))
+            body.addView(button("Start from my location", false) { e.startHere() },
+                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
+        }
         viaText(t.vias)?.let { body.addView(label(it, 14f, Ink.TEXT).pad(0, 0, 0, 12)) }
         body.addView(row(
             if (e.driving) button("End drive", true) { e.endDrive() }
