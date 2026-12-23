@@ -282,6 +282,11 @@ class MainActivity : Activity() {
             body.addView(button("Start from my location", false) { e.startHere() },
                 LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
         }
+        // Sleeping "in Saskatoon" still needs an actual bed.
+        t.vias.filter { it.night && it.km > e.kmNow && t.towns.any { x -> x.name == it.name } }.forEach { v ->
+            body.addView(button("Suggest a hotel in ${v.name}", false) { nearDialog(StopKind.NIGHT, v.km, v.name, LatLon(v.lat, v.lon)) },
+                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
+        }
         viaText(t.vias)?.let { body.addView(label(it, 14f, Ink.TEXT).pad(0, 0, 0, 12)) }
         body.addView(row(
             if (e.driving) button("End drive", true) { e.endDrive() }
@@ -333,7 +338,7 @@ class MainActivity : Activity() {
         return listOfNotNull(
             if (shut > 0) "${if (shut == 1) "A closure is" else "$shut closures are"} reported on your route. Check 511 for the detour; this route doesn't avoid it." else null,
             "Roads at ${e.time(r.at, t.offsetAt(e.kmNow))}: ${r.summary(e.kmNow, t.route.totalKm)}.",
-            if (r.missing.isEmpty()) null else "Nothing from ${r.missing.joinToString(" and ")}.",
+            if (r.missing.isEmpty()) null else "No current report from ${r.missing.joinToString(" or ")}, so check 511 there." + if ("Saskatchewan" in r.missing && e.saskKey.isEmpty()) " A free key in Settings adds Saskatchewan." else "",
             if (e.later()) "Check again before you leave." else null,
         ).joinToString(" ")
     }
@@ -439,10 +444,10 @@ class MainActivity : Activity() {
     }
 
     private fun addDialog() {
-        val kinds = listOf(StopKind.FAST_FOOD, StopKind.RESTAURANT, StopKind.BREAK, StopKind.NIGHT)
+        val kinds = listOf(StopKind.FAST_FOOD, StopKind.RESTAURANT, StopKind.FUEL, StopKind.BREAK, StopKind.NIGHT)
         AlertDialog.Builder(this).setTitle("What kind of stop?")
-            .setItems(arrayOf("Fast food", "Restaurant", "Break", "Overnight", "A place I know")) { _, w ->
-                if (w == 4) startAddingStop(null) else spotDialog(kinds[w])
+            .setItems(arrayOf("Fast food", "Restaurant", "Gas", "Break", "Overnight (suggests hotels)", "A place I know")) { _, w ->
+                if (w == kinds.size) startAddingStop(null) else spotDialog(kinds[w])
             }.show()
     }
 
@@ -455,19 +460,34 @@ class MainActivity : Activity() {
             }.show()
     }
 
-    private fun nearDialog(kind: StopKind, km: Double, name: String) {
+    /** Places around a spot, quickest first. [replace] is the stop to move there, or null to add one. */
+    private fun nearDialog(kind: StopKind, km: Double, name: String, replace: LatLon? = null) {
         val r = TripEngine.trip?.route ?: return
         toast("Looking around $name")
         io.execute {
-            val f = runCatching { Search.near(r, listOf(km), kind) }
+            val f = runCatching { Search.near(r, km, kind, TripEngine.trip?.pois ?: emptyList()) }
             main.post {
                 if (isFinishing || isDestroyed) return@post
                 val l = f.getOrDefault(emptyList())
                 if (l.isEmpty()) return@post toast(if (f.isSuccess) "Nothing mapped around $name. Try another town, or search by name." else "Search isn't answering. Check your connection.")
                 AlertDialog.Builder(this).setTitle("${kind.label} around $name")
-                    .setItems(l.map { "${it.place.name}\n${it.offText()}" }.toTypedArray()) { _, w -> TripEngine.addStop(l[w].place, kind) }.show()
+                    .setItems(l.map { "${it.place.name}\n${it.offText()}" }.toTypedArray()) { _, w ->
+                        val p = l[w].place
+                        if (kind == StopKind.NIGHT) hotelDialog(p) { TripEngine.moveStop(replace, p, kind) } else TripEngine.moveStop(replace, p, kind)
+                    }.show()
             }
         }
+    }
+
+    /** The open map has no ratings or prices, so offer a look at Google Maps before settling on one. */
+    private fun hotelDialog(p: Place, pick: () -> Unit) {
+        AlertDialog.Builder(this).setTitle(p.name)
+            .setItems(arrayOf("Sleep here", "See reviews and prices in Google Maps")) { _, w ->
+                if (w == 0) pick() else {
+                    open("https://www.google.com/maps/search/?api=1&query=" + Uri.encode("${p.name}, ${p.detail}"))
+                    hotelDialog(p, pick)
+                }
+            }.show()
     }
 
     private fun startAddingStop(kind: StopKind?) {
@@ -491,14 +511,13 @@ class MainActivity : Activity() {
 
     private fun stopDialog(i: Ahead.Item, go: () -> Unit) {
         val at = i.nav ?: return
-        AlertDialog.Builder(this).setTitle(i.name)
-            .setItems(arrayOf("Navigate there in Google Maps", "Change what it's for (${(i.own ?: StopKind.PASS).label.lowercase()})", "Remove this stop")) { _, w ->
-                when (w) {
-                    0 -> go()
-                    1 -> kindDialog(i.name) { TripEngine.setKind(at, it) }
-                    else -> TripEngine.removeStop(at)
-                }
-            }.show()
+        val kind = i.own ?: StopKind.PASS
+        val opts = ArrayList<Pair<String, () -> Unit>>()
+        if (kind != StopKind.PASS) opts += (if (kind == StopKind.NIGHT) "Suggest hotels around here" else "Pick another place around here") to { nearDialog(kind, i.km, i.name, at) }
+        opts += "Navigate there in Google Maps" to go
+        opts += "Change what it's for (${kind.label.lowercase()})" to { kindDialog(i.name) { TripEngine.setKind(at, it) } }
+        opts += "Remove this stop" to { TripEngine.removeStop(at) }
+        AlertDialog.Builder(this).setTitle(i.name).setItems(opts.map { it.first }.toTypedArray()) { _, w -> opts[w].second() }.show()
     }
 
     private fun skipDialog(i: Ahead.Item, s: Stop, go: () -> Unit) {
@@ -506,6 +525,7 @@ class MainActivity : Activity() {
         if (s.real) opts += "Guide me there" to { TripEngine.guideTo(s) }
         opts += "Navigate there in Google Maps" to go
         opts += "Skip this stop\n${Ahead.skipText(s)}" to { TripEngine.skip(s) }
+        if (s.fuel) opts += "Another gas station around here" to { nearDialog(StopKind.FUEL, s.km, s.town.ifEmpty { s.name }) }
         if (s.rest) {
             opts += "Fast food around here instead" to { nearDialog(StopKind.FAST_FOOD, s.km, s.town.ifEmpty { s.name }) }
             opts += "Restaurant around here instead" to { nearDialog(StopKind.RESTAURANT, s.km, s.town.ifEmpty { s.name }) }
@@ -559,10 +579,13 @@ class MainActivity : Activity() {
         val fill = field("Fuel stop length (minutes)", "${s.fuelMin}")
         val fast = field("Fast food stop length (minutes)", "${s.fastMin}")
         val meal = field("Restaurant stop length (minutes)", "${s.mealMin}")
+        val sask = field("Saskatchewan road report key (free from hotline.gov.sk.ca)", TripEngine.saskKey)
+        sask.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         AlertDialog.Builder(this).setTitle("Truck and breaks").setView(ScrollView(this).apply { addView(box) })
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Save") { _, _ ->
                 fun EditText.d(def: Double, lo: Double, hi: Double) = (text.toString().toDoubleOrNull() ?: def).coerceIn(lo, hi)
+                TripEngine.setSaskKey(sask.text.toString())
                 TripEngine.updateSettings(Settings(
                     tank.d(s.tankL, 20.0, 400.0), per.d(s.per100, 4.0, 60.0), res.d(s.reservePct, 0.0, 60.0), price.d(s.price, 0.1, 10.0),
                     every.d(s.breakEveryMin.toDouble(), 20.0, 600.0).toInt(), len.d(s.breakMin.toDouble(), 0.0, 180.0).toInt(),

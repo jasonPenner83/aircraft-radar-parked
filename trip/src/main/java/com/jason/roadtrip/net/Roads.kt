@@ -18,7 +18,10 @@ object Roads {
     private const val MAX_AGE = 2 * 86400L
     private const val BASE = "https://services.arcgis.com/wjcPoefzjpzCgffS/ArcGIS/rest/services"
 
-    /** [direct] is the province's own interface, where it answers without a key. */
+    /** For [Province.direct]; blank when the driver hasn't got one. */
+    @Volatile var key = ""
+
+    /** [direct] is the province's own interface, used when there's a key for it. */
     class Province(val name: String, val service: String, val west: Double, val east: Double, val direct: String? = null)
 
     /** Rough east-west extents. An overlap only costs an extra question. */
@@ -45,8 +48,8 @@ object Roads {
 
     /** Throws when a province's reports are out of date: an old "bare" is worse than nothing. */
     private fun read(v: Province, route: Route, now: Long): List<Road> {
-        if (v.direct != null) runCatching { return parse(fresh(direct(v.direct), now), route, now) }
-            .onFailure { android.util.Log.w("RoadTrip", "${v.direct}: ${it.message}") }
+        if (v.direct != null && key.isNotEmpty()) runCatching { return parse(fresh(direct(v.direct), now), route, now) }
+            .onFailure { android.util.Log.w("RoadTrip", "${v.service} direct: ${it.message}") }
         return parse(fresh(fetch(v, route), now), route, now)
     }
 
@@ -71,7 +74,7 @@ object Roads {
 
     /** The province's own lists, reshaped to look like the map layers. */
     internal fun direct(base: String): List<String> = listOf("winterroads", "event").map { what ->
-        reshape(Http.get("$base/$what?format=json"))
+        reshape(Http.get("$base/$what?format=json&key=${enc(key)}"))
     }
 
     internal fun reshape(body: String): String {

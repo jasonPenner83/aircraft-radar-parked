@@ -206,6 +206,10 @@ class CarScreenTest {
         }
         val l = AheadScreen(c).onGetTemplate() as ListTemplate
         assertTrue(l.singleList!!.items.size in 3..6)
+        TripEngine.setForTest(ownStops(Fake.trip(now)), Settings(tankL = 87.0), 60.0, 0.0, false, null, Double.NaN)
+        val food = Ahead.all(TripEngine).first { it.own == StopKind.FAST_FOOD }
+        assertEquals(3, (com.jason.roadtrip.car.OwnScreen(c, food).onGetTemplate() as ListTemplate).singleList!!.items.size)
+        AheadScreen(c).onGetTemplate()
         TripEngine.setForTest(null, Settings(tankL = 87.0), 87.0, 0.0, false, null, Double.NaN)
         assertTrue(MapScreen(c).onGetTemplate() is NavigationTemplate)
         AheadScreen(c).onGetTemplate()

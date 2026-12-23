@@ -119,6 +119,7 @@ object Icons {
     fun own(c: Canvas, k: StopKind, cx: Float, cy: Float, s: Float, color: Int, hole: Int) = when (k) {
         StopKind.PASS -> pin(c, cx, cy, s * 1.1f, color, hole)
         StopKind.BREAK -> cup(c, cx, cy, s, color)
+        StopKind.FUEL -> pump(c, cx, cy, s, color, hole)
         StopKind.FAST_FOOD -> burger(c, cx, cy, s, color)
         StopKind.RESTAURANT -> meal(c, cx, cy, s, color)
         StopKind.NIGHT -> bed(c, cx, cy, s * 1.07f, color)

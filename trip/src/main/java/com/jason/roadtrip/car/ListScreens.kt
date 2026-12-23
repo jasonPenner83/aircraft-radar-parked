@@ -39,6 +39,7 @@ class AheadScreen(ctx: CarContext) : Screen(ctx) {
                     else -> R.drawable.ic_cloud
                 }), Row.IMAGE_TYPE_ICON)
             if (i.stop != null) row.setBrowsable(true).setOnClickListener { screenManager.push(StopScreen(carContext, i)) }
+            else if (i.own != null && i.own != StopKind.PASS && i.nav != null) row.setBrowsable(true).setOnClickListener { screenManager.push(OwnScreen(carContext, i)) }
             else if (i.nav != null) row.setOnClickListener { navigate(carContext, i.nav, i.name) }
             list.addItem(row.build())
         }
@@ -57,6 +58,7 @@ internal fun toggleWeather(c: CarContext) {
 internal fun kindIcon(k: StopKind) = when (k) {
     StopKind.PASS -> R.drawable.ic_pin
     StopKind.BREAK -> R.drawable.ic_cup
+    StopKind.FUEL -> R.drawable.ic_fuel
     StopKind.FAST_FOOD -> R.drawable.ic_burger
     StopKind.RESTAURANT -> R.drawable.ic_meal
     StopKind.NIGHT -> R.drawable.ic_bed
@@ -66,7 +68,7 @@ internal fun kindIcon(k: StopKind) = when (k) {
 class MenuScreen(ctx: CarContext) : Screen(ctx) {
     override fun onGetTemplate(): Template {
         val list = ItemList.Builder()
-        for (k in listOf(StopKind.FAST_FOOD, StopKind.RESTAURANT, StopKind.BREAK, StopKind.NIGHT)) {
+        for (k in listOf(StopKind.FAST_FOOD, StopKind.RESTAURANT, StopKind.FUEL, StopKind.BREAK, StopKind.NIGHT)) {
             list.addItem(Row.Builder().setTitle(if (k == StopKind.BREAK) "Break stop" else if (k == StopKind.NIGHT) "Place to sleep" else k.label)
                 .setImage(icon(kindIcon(k)), Row.IMAGE_TYPE_ICON).setBrowsable(true)
                 .setOnClickListener { screenManager.push(SpotScreen(carContext, k)) }.build())
@@ -74,6 +76,27 @@ class MenuScreen(ctx: CarContext) : Screen(ctx) {
         list.addItem(Row.Builder().setTitle("New destination").setImage(icon(R.drawable.ic_search), Row.IMAGE_TYPE_ICON).setBrowsable(true)
             .setOnClickListener { screenManager.push(FindScreen(carContext)) }.build())
         return ListTemplate.Builder().setTitle("Add a stop").setHeaderAction(Action.BACK).setSingleList(list.build()).build()
+    }
+}
+
+/** One of the driver's own stops: find a real place for it, or drop it. */
+class OwnScreen(ctx: CarContext, private val i: Ahead.Item) : Screen(ctx) {
+    override fun onGetTemplate(): Template {
+        val list = ItemList.Builder()
+        val at = i.nav
+        val kind = i.own
+        if (at != null && kind != null) {
+            list.addItem(Row.Builder().setTitle(if (kind == StopKind.NIGHT) "Suggest hotels around here" else "Pick another place around here")
+                .setImage(icon(kindIcon(kind)), Row.IMAGE_TYPE_ICON).setBrowsable(true)
+                .setOnClickListener { screenManager.push(NearScreen(carContext, kind, Ahead.Spot(i.km, i.name, i.time, ""), at)) }.build())
+            list.addItem(Row.Builder().setTitle("Remove this stop").setOnClickListener {
+                TripEngine.removeStop(at)
+                screenManager.popToRoot()
+            }.build())
+            list.addItem(Row.Builder().setTitle("Navigate there in Google Maps").setImage(icon(R.drawable.ic_nav), Row.IMAGE_TYPE_ICON)
+                .setOnClickListener { navigate(carContext, at, i.name) }.build())
+        }
+        return ListTemplate.Builder().setTitle(i.name).setHeaderAction(Action.BACK).setSingleList(list.build()).build()
     }
 }
 
@@ -90,7 +113,7 @@ class SpotScreen(ctx: CarContext, private val kind: StopKind) : Screen(ctx) {
 }
 
 /** Places of one kind near a town. Tapping one adds it to the trip. */
-class NearScreen(ctx: CarContext, private val kind: StopKind, private val spot: Ahead.Spot) : Screen(ctx) {
+class NearScreen(ctx: CarContext, private val kind: StopKind, private val spot: Ahead.Spot, private val replace: LatLon? = null) : Screen(ctx) {
     private val main = Handler(Looper.getMainLooper())
     private var found: List<Search.Near>? = null
     private var note = "Nothing mapped here"
@@ -98,7 +121,7 @@ class NearScreen(ctx: CarContext, private val kind: StopKind, private val spot: 
     init {
         TripEngine.trip?.route?.let { r ->
             Thread {
-                val l = runCatching { Search.near(r, listOf(spot.km), kind) }
+                val l = runCatching { Search.near(r, spot.km, kind, TripEngine.trip?.pois ?: emptyList()) }
                 main.post {
                     if (l.isFailure) note = "Search isn't answering. Check the signal."
                     found = l.getOrDefault(emptyList())
@@ -115,7 +138,7 @@ class NearScreen(ctx: CarContext, private val kind: StopKind, private val spot: 
         for (n in l.take(6)) {
             list.addItem(Row.Builder().setTitle(n.place.name).addText(n.offText())
                 .setImage(icon(kindIcon(kind)), Row.IMAGE_TYPE_ICON).setOnClickListener {
-                    TripEngine.addStop(n.place, kind)
+                    TripEngine.moveStop(replace, n.place, kind)
                     CarToast.makeText(carContext, "Added ${n.place.name}", CarToast.LENGTH_SHORT).show()
                     screenManager.popToRoot()
                 }.build())

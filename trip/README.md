@@ -12,12 +12,15 @@ It's a Car App Library app in the navigation category, so unlike the parked apps
 - **Turn-by-turn**: the next turn with its distance, how long until you get there and at what time, with
   planned stops counted in. Spoken with the phone's own voice, on screen only, or off. Close to a turn the
   timeline makes room for a close-up map. Leaving the route gets a new one in about ten seconds.
-- **Your own stops**: break, fast food, restaurant, overnight, or just pass through. Each has its own
+- **Your own stops**: break, gas, fast food, restaurant, overnight, or just pass through. Each has its own
   length (Settings) that counts in every later time, and a stop of ten minutes or more restarts the break clock.
-  **Add a stop** lists towns ahead with the time you'd be there, then what's mapped around the one you pick.
+  **Add a stop** lists towns ahead with the time you'd be there, then real places
+  around the one you pick, ranked by the minutes they add to the drive. A station next door is pointed out, and
+  the tank is filled there when that beats stopping for fuel later.
 - **Road reports**: conditions, closures and incidents from Manitoba, Saskatchewan, Alberta and Ontario 511.
   The coloured edge of the route is the road surface, the line itself is the weather, a red triangle is a
-  closure. They describe the road now, not when you get there, and refresh every half hour.
+  closure. They describe the road now, not when you get there, and refresh every half hour. Reports more than
+  two days old are thrown away.
 - **Arrival**: time in the destination's own time zone, conditions then, and the 12 hours after.
 - **Stops**: fuel planned from tank size, fuel use and what's in the tank, always above a reserve;
   breaks on a set interval, combined with fuel when they fall close together.
@@ -88,7 +91,8 @@ All free and keyless, for personal use. Routes and limits: Valhalla and OSRM hos
 Stations, rest areas, towns: OpenStreetMap through Overpass, or Photon by komoot when Overpass is busy.
 Search: Photon. Weather:
 Open-Meteo. Road reports: the provinces' 511 services as republished by Esri Canada, because their own
-interfaces need a registered key. Map tiles: OpenStreetMap, fetched only for what's on screen and kept 7 days, as their
+interfaces need a registered key. Esri's copy of Saskatchewan's stopped in December 2025, so that province needs
+a free key from hotline.gov.sk.ca, pasted under **Settings**. It stays on the phone. Map tiles: OpenStreetMap, fetched only for what's on screen and kept 7 days, as their
 [policy](https://operations.osmfoundation.org/policies/tiles/) requires.
 
 ## Build

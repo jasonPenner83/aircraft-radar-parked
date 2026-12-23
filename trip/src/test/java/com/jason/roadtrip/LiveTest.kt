@@ -42,8 +42,6 @@ class LiveTest {
         fun lap(s: String) { println("LIVE $s ${System.currentTimeMillis() - t0} ms"); t0 = System.currentTimeMillis() }
         val r = Router.route(listOf(wpg, LatLon(bed.lat, bed.lon), LatLon(dest.lat, dest.lon))); lap("route ${r.totalKm.toInt()} km ${TripEngine.hm(r.totalSec)} ${r.pts.size} pts")
         println("LIVE ${r.turns.size} turns"); r.turns.take(12).forEach { println("LIVE turn ${it.km} ${it.move} | ${it.text} | ${it.say}") }
-        for (k in listOf(StopKind.FAST_FOOD, StopKind.RESTAURANT, StopKind.NIGHT, StopKind.BREAK))
-            println("LIVE near Yorkton and Saskatoon $k " + Search.near(r, listOf(r.snap(LatLon(51.21, -102.46)).km, r.snap(LatLon(bed.lat, bed.lon)).km), k).map { "${it.place.name} ${it.offText()}" })
         for (v in Roads.along(r) + Roads.PROVINCES.last()) runCatching {
             val on = if (v.name == "Ontario") Router.route(listOf(LatLon(49.77, -94.49), LatLon(48.38, -89.25))) else r
             val raw = Roads.fetch(v, on)
@@ -55,8 +53,6 @@ class LiveTest {
             }
             println("LIVE roads ${v.name} used:"); Roads.merge(Roads.parse(raw, on, System.currentTimeMillis() / 1000)).forEach { println("LIVE road $it") }
         }.onFailure { println("LIVE roads ${v.name} failed $it") }
-        for (u in listOf("winterroads", "event", "alerts")) println("LIVE direct $u " + runCatching { com.jason.roadtrip.net.Http.get("https://hotline.gov.sk.ca/api/v2/get/$u?format=json") }
-            .fold({ "${it.length} ${it.take(1500)}" }, { "failed $it ${(it as? com.jason.roadtrip.net.Http.Status)?.body?.take(200)}" }))
         val report = Roads.load(r, System.currentTimeMillis() / 1000)
         lap("roads: ${report?.summary(0.0, r.totalKm)}, missing ${report?.missing}")
         org.robolectric.shadows.ShadowLog.stream = System.out
@@ -72,6 +68,8 @@ class LiveTest {
         val wx = Forecast.parse(Forecast.load(r, kms, 10), kms, kms.mapIndexed { i, k -> if (i == 24) dest.name else Planner.townNear(f.towns, k).ifEmpty { "km ${k.toInt()}" } })
         lap("weather ${wx.size} points")
         TripEngine.init(app)
+        for (k in StopKind.entries.filter { it != StopKind.PASS }) for (at in listOf(LatLon(51.21, -102.46), LatLon(bed.lat, bed.lon)))
+            println("LIVE near ${Planner.townNear(f.towns, r.snap(at).km)} $k " + Search.near(r, r.snap(at).km, k, f.pois).map { "${it.place.name}: ${it.offText()}" })
         val t = Trip(dest, now, r, f.pois, f.towns, wx, now, report = report)
         TripEngine.setForTest(t, Settings(), 125.0, 0.0, false, wpg, Double.NaN)
         println("WARNINGS ${TripEngine.plan!!.warnings}")

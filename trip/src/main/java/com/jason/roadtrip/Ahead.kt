@@ -96,6 +96,9 @@ object Ahead {
         if (x.gustKmh >= 40) append(", gusts ").append(x.gustKmh.toInt())
     }
 
+    private fun fill(e: TripEngine, s: Stop) = if (!s.fuel) "" else
+        " Fill up${if (s.pump.isNotEmpty()) " at ${s.pump} next door" else ""}, about ${s.litres.toInt()} L (${e.money(s.litres * e.settings.price)})."
+
     fun all(e: TripEngine): List<Item> {
         val t = e.trip ?: return emptyList()
         val p = e.plan ?: return emptyList()
@@ -108,14 +111,14 @@ object Ahead {
             if (s.night) {
                 val go = s.eta + s.minutes * 60L
                 val am = t.wxNear(s.km)?.at(go)
-                out += Item(Kind.NIGHT, s.km, time, name, "$time  Sleep in $name",
-                    "In ${(s.km - e.kmNow).toInt()} km, ${s.arrivePct}% fuel left. Leave ${e.time(go, off(s.km))}" +
+                out += Item(Kind.NIGHT, s.km, time, name, "$time  Sleep ${if (t.towns.any { it.name == s.name }) "in" else "at"} $name",
+                    "In ${(s.km - e.kmNow).toInt()} km, ${s.arrivePct}% fuel left.${fill(e, s)} Leave ${e.time(go, off(s.km))}" +
                         (if (am != null) ", ${wxText(am)}" else ""), t.wxNear(s.km)?.at(s.eta), LatLon(s.lat, s.lon), own = StopKind.NIGHT)
                 continue
             }
             if (s.own != null) {
                 out += Item(Kind.STOP, s.km, time, name, "$time  $name",
-                    "${s.own.label}, in ${(s.km - e.kmNow).toInt()} km, ${s.minutes} min stop, ${s.arrivePct}% fuel left",
+                    "${s.kind}, in ${(s.km - e.kmNow).toInt()} km, ${s.minutes} min stop, ${s.arrivePct}% fuel left.${fill(e, s)}",
                     t.wxNear(s.km)?.at(s.eta), LatLon(s.lat, s.lon), own = s.own)
                 continue
             }

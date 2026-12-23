@@ -16,6 +16,7 @@ data class Settings(
 ) {
     fun minutes(k: StopKind) = when (k) {
         StopKind.BREAK -> breakMin
+        StopKind.FUEL -> fuelMin
         StopKind.FAST_FOOD -> fastMin
         StopKind.RESTAURANT -> mealMin
         else -> 0
@@ -41,7 +42,7 @@ data class Settings(
 
 /** What a stop of the driver's own is for. [PASS] only shapes the route and takes no time. */
 enum class StopKind(val label: String) {
-    PASS("Pass through"), BREAK("Break"), FAST_FOOD("Fast food"), RESTAURANT("Restaurant"), NIGHT("Overnight")
+    PASS("Pass through"), BREAK("Break"), FUEL("Gas"), FAST_FOOD("Fast food"), RESTAURANT("Restaurant"), NIGHT("Overnight")
 }
 
 /** Somewhere mapped next to the route. */
@@ -75,15 +76,19 @@ data class Stop(
     val real: Boolean,
     /** Set for a stop the driver added. For a night, [minutes] runs until the morning's start. */
     val own: StopKind? = null,
+    /** The station to fill up at, when it's next door to a stop for something else. */
+    val pump: String = "",
 ) {
     val night get() = own == StopKind.NIGHT
-    val kind get() = own?.label ?: if (fuel && rest) "Fuel + break" else if (fuel) "Fuel" else "Break"
+    val kind get() = own?.let { if (fuel && it != StopKind.FUEL) "${it.label} + fuel" else it.label } ?: if (fuel && rest) "Fuel + break" else if (fuel) "Fuel" else "Break"
 }
 
 /** A stop the driver wants. [offsetSec] is its time zone, for a sensible morning start after a night. */
 data class Own(
     val km: Double, val name: String, val lat: Double, val lon: Double, val offsetSec: Int,
     val kind: StopKind = StopKind.NIGHT, val minutes: Int = 0,
+    /** A gas station within a short walk or drive, or null. */
+    val pump: String? = null,
 )
 
 /** A planned stop the driver doesn't want: [rest] skips a break there, [fuel] rules out that station. */
@@ -162,11 +167,17 @@ object Planner {
             warnings += day.warnings
             if (n == null) return day
             val eta = day.end
-            var go = eta + n.minutes * 60L
+            // Filling up next door to dinner or the hotel, when that gets there sooner than stopping for it later.
+            val low = day.fuel / s.tankL < .75 && day.fuel - (route.totalKm - n.km) * s.per100 / 100 < s.reserveL
+            fun rest(f: Double) = run(n.km, 0, f, if (n.minutes >= 10 || n.kind == StopKind.NIGHT) 0.0 else day.awake, k + 1, ArrayList(), ArrayList()).end
+            val fill = n.kind == StopKind.FUEL || (n.pump != null && low &&
+                rest(s.tankL) + (if (n.kind == StopKind.NIGHT) 0 else s.fuelMin * 60) <= rest(day.fuel))
+            val tank = if (fill) s.tankL else day.fuel
+            var go = eta + (n.minutes + if (fill && n.kind != StopKind.FUEL) s.fuelMin else 0) * 60L
             if (n.kind == StopKind.NIGHT) {
                 go = morning(eta, n.offsetSec, 8)
                 if (arriveBy > 0 && k == lastNight) {
-                    val rest = run(n.km, 0, day.fuel, 0.0, k + 1, ArrayList(), ArrayList()).end
+                    val rest = run(n.km, 0, tank, 0.0, k + 1, ArrayList(), ArrayList()).end
                     go = min(arriveBy - CUSHION - rest, morning(eta, n.offsetSec, 10))
                     if (go < eta + HOUR) {
                         warnings += "There's no time to sleep in ${n.name} and still arrive by your set time. Leave earlier."
@@ -179,10 +190,11 @@ object Planner {
             }
             val minutes = ((go - eta) / 60).toInt()
             stops += Stop(
-                n.km, n.lat, n.lon, n.name, "", false, minutes >= 10, eta, minutes,
-                (day.fuel / s.tankL * 100).toInt(), 0.0, false, true, own = n.kind,
+                n.km, n.lat, n.lon, n.name, "", fill, minutes >= 10, eta, minutes,
+                (day.fuel / s.tankL * 100).toInt(), tank - day.fuel, false, true, own = n.kind,
+                pump = if (fill) n.pump ?: "" else "",
             )
-            return run(n.km, eta + minutes * 60L, day.fuel, if (minutes >= 10) 0.0 else day.awake, k + 1, stops, warnings)
+            return run(n.km, eta + minutes * 60L, tank, if (minutes >= 10) 0.0 else day.awake, k + 1, stops, warnings)
         }
 
         val last = run(fromKm, startEpoch, fuelL, sinceBreakSec, 0, stops, warnings)

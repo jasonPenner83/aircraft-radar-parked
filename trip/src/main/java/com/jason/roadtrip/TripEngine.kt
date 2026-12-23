@@ -32,6 +32,7 @@ import com.jason.roadtrip.net.Forecast
 import com.jason.roadtrip.net.Place
 import com.jason.roadtrip.net.Roads
 import com.jason.roadtrip.net.Router
+import com.jason.roadtrip.net.Search
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -101,6 +102,16 @@ object TripEngine {
     private var job = 0
 
     var settings = Settings(); private set
+    /** The driver's own key for Saskatchewan's road reports. Kept on the phone only. */
+    var saskKey = ""; private set
+    fun setSaskKey(k: String) {
+        if (k.trim() == saskKey) return
+        saskKey = k.trim()
+        Roads.key = saskKey
+        save()
+        val id = job
+        if (trip != null) io.execute { loadRoads(id) }
+    }
     var trip: Trip? = null; private set
     var plan: Itinerary? = null; private set
     var busy: String? = null; private set
@@ -397,8 +408,16 @@ object TripEngine {
         coverWx()
     }
 
-    /** Runs the route right up to a planned stop. A break becomes the driver's own; fuel stays planned. */
-    fun guideTo(s: Stop) = addStop(Place(s.name, s.town, s.lat, s.lon), if (s.fuel) StopKind.PASS else StopKind.BREAK)
+    /** Moves one of the driver's stops to a real place, or adds it when [at] is null. */
+    fun moveStop(at: LatLon?, p: Place, kind: StopKind) {
+        val t = trip ?: return
+        val old = if (at == null) null else t.vias.firstOrNull { it.lat == at.lat && it.lon == at.lon && it.km > kmNow }
+        if (old == null) addStop(p, kind)
+        else change(t, t.vias.filter { it.km > kmNow }.map { if (it === old) Via(p.name, p.lat, p.lon, true, kind = kind) else it })
+    }
+
+    /** Runs the route right up to a planned stop, which becomes the driver's own. */
+    fun guideTo(s: Stop) = addStop(Place(s.name, s.town, s.lat, s.lon), if (s.fuel) StopKind.FUEL else StopKind.BREAK)
 
     /** Adds a stop where it lengthens the trip least, and plans the route again. */
     fun addStop(p: Place, kind: StopKind = StopKind.PASS) {
@@ -819,7 +838,7 @@ object TripEngine {
     /** The driver's own stops that take time. Parking a little past the exact spot still counts as being there. */
     private fun own(t: Trip) = t.vias.filter { it.kind != StopKind.PASS }.map {
         val km = if (it.night && it.km <= kmNow && kmNow - it.km < NIGHT_KM) kmNow + 0.05 else it.km
-        Own(km, it.name, it.lat, it.lon, t.offsetAt(it.km), it.kind, settings.minutes(it.kind))
+        Own(km, it.name, it.lat, it.lon, t.offsetAt(it.km), it.kind, settings.minutes(it.kind), Search.pumpBy(t.pois, it.lat, it.lon))
     }
 
     /** Where today's driving ends: the next night, or the destination. */
@@ -897,6 +916,7 @@ object TripEngine {
                 .put("reserve", settings.reservePct).put("price", settings.price)
                 .put("every", settings.breakEveryMin).put("break", settings.breakMin).put("fuelMin", settings.fuelMin)
                 .put("fast", settings.fastMin).put("meal", settings.mealMin).toString())
+            .putString("sask", saskKey)
             .putString("recents", JSONArray(recents.map { placeJson(it) }).toString())
             .apply()
         val t = trip
@@ -913,6 +933,8 @@ object TripEngine {
     }
 
     private fun load() {
+        saskKey = prefs.getString("sask", "") ?: ""
+        Roads.key = saskKey
         var grown = 1.0
         runCatching {
             val s = JSONObject(prefs.getString("settings", null) ?: return@runCatching)

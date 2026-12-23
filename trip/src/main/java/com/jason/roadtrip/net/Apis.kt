@@ -31,34 +31,51 @@ object Search {
     }
 
     /** Somewhere to stop, near a place on the route. */
-    class Near(val place: Place, val km: Double, val offKm: Double) {
-        fun offText() = if (offKm < .3) "Right by the route" else "${Turns.distance(offKm)} off the route"
+    class Near(val place: Place, val km: Double, val offKm: Double, val pump: String? = null, val addsMin: Double? = null) {
+        fun offText() = when {
+            addsMin == null -> if (offKm < .3) "Right by the route" else "${Turns.distance(offKm)} off the route"
+            addsMin < 1 -> "Adds less than a minute"
+            else -> "Adds about ${Math.round(addsMin)} min"
+        } + if (pump != null) ", $pump next door" else ""
+
+        /** Gas next door is worth a small detour: it saves a separate stop. */
+        val cost get() = (addsMin ?: (offKm * 2)) - if (pump != null) 4 else 0
     }
+
+    /** A gas station close enough to call it one stop. */
+    fun pumpBy(pois: List<Poi>, lat: Double, lon: Double) =
+        pois.filter { it.fuel }.map { it to Geo.km(it.lat, it.lon, lat, lon) }.filter { it.second < .4 }.minByOrNull { it.second }?.first?.name
 
     private fun tags(k: StopKind) = when (k) {
         StopKind.FAST_FOOD -> listOf("amenity:fast_food")
         StopKind.RESTAURANT -> listOf("amenity:restaurant")
+        StopKind.FUEL -> listOf("amenity:fuel")
         StopKind.NIGHT -> listOf("tourism:hotel", "tourism:motel")
         else -> listOf("highway:rest_area", "highway:services", "amenity:cafe")
     }
 
-    /** Places of one kind around [kms] along the route, closest to the road first at each spot. */
-    fun near(route: Route, kms: List<Double>, kind: StopKind): List<Near> {
-        val out = ArrayList<Near>()
-        for ((i, km) in kms.withIndex()) {
-            if (i > 0) Thread.sleep(300)
-            val p = route.pointAt(km)
-            val body = Http.get("https://photon.komoot.io/reverse?lat=${f5(p.lat)}&lon=${f5(p.lon)}&radius=9&limit=30&lang=en" +
+    /** Places of one kind around [km] along the route, the ones that cost the least time first. */
+    fun near(route: Route, km: Double, kind: StopKind, pois: List<Poi> = emptyList()): List<Near> {
+        val p = route.pointAt(km)
+        val found = if (kind == StopKind.FUEL && pois.any { it.fuel && Math.abs(it.km - km) < 12 })
+            pois.filter { it.fuel && Math.abs(it.km - km) < 12 }.map { Place(it.name, if (it.open24) "Open 24 h" else "", it.lat, it.lon) }
+        else {
+            val body = Http.get("https://photon.komoot.io/reverse?lat=${f5(p.lat)}&lon=${f5(p.lon)}&radius=9&limit=50&lang=en" +
                 tags(kind).joinToString("") { "&osm_tag=$it" })
-            out += nearOf(parse(body), route, km)
+            parse(body)
         }
-        return out.distinctBy { it.place.name + it.place.lat }.sortedBy { it.km }
+        val l = nearOf(found, route, km)
+        if (l.isEmpty()) return l
+        // Measured from well outside the town, so a stop on the way in or out counts for what it costs.
+        val add = runCatching { Router.detours(route.pointAt(km - 8), l.map { LatLon(it.place.lat, it.place.lon) }, route.pointAt(km + 8)) }.getOrNull()
+        return l.mapIndexed { i, n -> Near(n.place, n.km, n.offKm, if (kind == StopKind.FUEL) null else pumpBy(pois, n.place.lat, n.place.lon), add?.getOrNull(i)) }
+            .sortedBy { it.cost }.take(8)
     }
 
     fun nearOf(l: List<Place>, route: Route, km: Double): List<Near> = l.map {
         val s = route.snap(LatLon(it.lat, it.lon), km - 25, km + 25)
         Near(it, s.km, s.offKm)
-    }.filter { it.offKm < 6 }.sortedBy { it.offKm }.take(8)
+    }.filter { it.offKm < 7 }.distinctBy { it.place.name + it.place.detail }.sortedBy { it.offKm }.take(24)
 
     fun parse(body: String): List<Place> {
         val a = JSONObject(body).getJSONArray("features")
@@ -155,6 +172,24 @@ object Router {
         }
         if (d.size != pts.size - 1) return turns(Route.build(pts, listOf(Triple(0, pts.size - 1, r.getDouble("duration")))))
         return turns(Route.build(pts, d.mapIndexed { i, t -> Triple(i, i + 1, t) }))
+    }
+
+    /** Minutes each place adds to driving from [a] to [b]. Null where it can't be reached. */
+    fun detours(a: LatLon, l: List<LatLon>, b: LatLon): List<Double?> {
+        fun at(p: LatLon) = JSONObject().put("lat", p.lat).put("lon", p.lon)
+        val req = JSONObject().put("sources", JSONArray((listOf(a) + l).map(::at))).put("targets", JSONArray((l + b).map(::at))).put("costing", "auto")
+        return parseDetours(Http.post("$VALHALLA/sources_to_targets", req.toString(), "application/json"), l.size)
+    }
+
+    fun parseDetours(body: String, n: Int): List<Double?> {
+        val m = JSONObject(body).getJSONArray("sources_to_targets")
+        fun t(i: Int, j: Int) = m.getJSONArray(i).getJSONObject(j).let { if (it.isNull("time")) null else it.getDouble("time") }
+        val straight = t(0, n) ?: throw java.io.IOException("no way through")
+        return (0 until n).map { i ->
+            val into = t(0, i)
+            val out = t(i + 1, n)
+            if (into == null || out == null) null else ((into + out - straight) / 60).coerceAtLeast(0.0)
+        }
     }
 
     /** Fills in posted limits from the map, a stretch at a time. A stretch that fails stays unknown. */
