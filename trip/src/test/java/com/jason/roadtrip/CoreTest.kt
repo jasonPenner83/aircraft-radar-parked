@@ -1,8 +1,10 @@
 package com.jason.roadtrip
 
 import com.jason.roadtrip.core.Geo
+import com.jason.roadtrip.core.StopKind
 import com.jason.roadtrip.core.LatLon
-import com.jason.roadtrip.core.Night
+import com.jason.roadtrip.core.Own
+import com.jason.roadtrip.core.Turns
 import com.jason.roadtrip.core.Pace
 import com.jason.roadtrip.core.Planner
 import com.jason.roadtrip.core.Risk
@@ -17,6 +19,7 @@ import com.jason.roadtrip.net.MapsShare
 import com.jason.roadtrip.net.Place
 import com.jason.roadtrip.net.Router
 import com.jason.roadtrip.net.Search
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -297,7 +300,7 @@ class CoreTest {
         val off = -6 * 3600
         val start = java.time.LocalDateTime.of(2026, 12, 28, 9, 0).toEpochSecond(java.time.ZoneOffset.ofTotalSeconds(off))
         val by = start + 30 * 3600 // 3 PM the next day
-        val p = Planner.plan(r, pois, emptyList(), 0.0, start, 87.0, 0.0, s, listOf(Night(780.0, "Saskatoon", 52.0, -106.0, off)), by)
+        val p = Planner.plan(r, pois, emptyList(), 0.0, start, 87.0, 0.0, s, listOf(Own(780.0, "Saskatoon", 52.0, -106.0, off)), by)
         val bed = p.stops.single { it.night }
         assertTrue(p.spare!! in 1700..1900)
         assertEquals(by - 1800, p.arrival, 61)
@@ -310,11 +313,11 @@ class CoreTest {
         // Driving hours restart after the night, so there's no break right outside Saskatoon.
         assertTrue(p.stops.none { it.rest && !it.night && it.km > 780 && it.km < 860 })
         // Without a deadline: 8 AM.
-        val q = Planner.plan(r, pois, emptyList(), 0.0, start, 87.0, 0.0, s, listOf(Night(780.0, "Saskatoon", 52.0, -106.0, off)))
+        val q = Planner.plan(r, pois, emptyList(), 0.0, start, 87.0, 0.0, s, listOf(Own(780.0, "Saskatoon", 52.0, -106.0, off)))
         val b = q.stops.single { it.night }
         assertEquals(8 * 3600L, Math.floorMod(b.eta + b.minutes * 60L + off, 86400L), 60)
         // A deadline that leaves no night says so.
-        val late = Planner.plan(r, pois, emptyList(), 0.0, start, 87.0, 0.0, s, listOf(Night(780.0, "Saskatoon", 52.0, -106.0, off)), start + 14 * 3600)
+        val late = Planner.plan(r, pois, emptyList(), 0.0, start, 87.0, 0.0, s, listOf(Own(780.0, "Saskatoon", 52.0, -106.0, off)), start + 14 * 3600)
         assertTrue(late.warnings.any { it.contains("no time to sleep") })
         assertTrue(late.spare!! < 0)
     }
@@ -374,7 +377,7 @@ class CoreTest {
     }
 
     @Test fun tripSurvivesSaving() {
-        val t = Fake.trip(now).let { Trip(it.dest, it.departEpoch, it.route, it.pois, it.towns, it.wx, it.wxAt, vias = listOf(Via("Lunch", 49.8, -99.9, true, 205.0, night = true)), arriveBy = 1234, skips = listOf(Skip(50.0, 1.0, 2.0, true, false))) }
+        val t = Fake.trip(now).let { Trip(it.dest, it.departEpoch, it.route, it.pois, it.towns, it.wx, it.wxAt, vias = listOf(Via("Lunch", 49.8, -99.9, true, 205.0, kind = StopKind.NIGHT)), arriveBy = 1234, skips = listOf(Skip(50.0, 1.0, 2.0, true, false))) }
         t.route.limit.fill(Double.NaN, 100, 120)
         val u = TripJson.read(JSONObject(TripJson.write(t).toString()))
         assertEquals(t.route.totalSec, u.route.totalSec, 1.0)
@@ -387,5 +390,89 @@ class CoreTest {
         assertEquals(1234L, u.arriveBy)
         assertEquals(t.skips, u.skips)
         assertTrue(TripJson.read(TripJson.write(t).apply { remove("vias") }).vias.isEmpty())
+    }
+
+    @Test fun readsTurnsAcrossLegs() {
+        val pts = (0..10).map { LatLon(50.0, -100.0 + it * .01) }
+        fun m(type: Int, at: Int, to: Int, text: String) = JSONObject().put("type", type).put("begin_shape_index", at).put("end_shape_index", to)
+            .put("time", 60).put("instruction", text).put("verbal_pre_transition_instruction", "$text!").put("street_names", JSONArray(listOf("Main St")))
+        fun leg(a: Int, b: Int, vararg ms: JSONObject) = JSONObject().put("shape", Geo.encodePolyline(pts.subList(a, b + 1))).put("maneuvers", JSONArray(ms.toList()))
+        val r = Router.parseValhalla(JSONObject().put("trip", JSONObject().put("legs", JSONArray(listOf(
+            leg(0, 5, m(1, 0, 2, "Drive east."), m(10, 2, 5, "Turn right onto Main St."), m(4, 5, 5, "You have arrived.")),
+            leg(5, 10, m(1, 0, 3, "Drive east."), m(8, 3, 4, "Continue."), m(15, 4, 5, "Turn left."), m(4, 5, 5, "You have arrived.")),
+        )))).toString())
+        assertEquals(listOf("Turn right onto Main St", "Turn left", "Arrive at your destination"), r.turns.map { it.text })
+        assertEquals(r.cumKm[2], r.turns[0].km, 1e-6)
+        assertEquals(r.cumKm[10], r.turns[1].km, 1e-6)
+        assertEquals(r.totalKm, r.turns[2].km, 1e-6)
+        assertEquals("Main St", r.turns[0].road)
+    }
+
+    @Test fun readsTheOtherRoutersTurns() {
+        fun s(type: String, way: String, d: Double, name: String, extra: JSONObject.() -> Unit = {}) = JSONObject()
+            .put("distance", d).put("name", name).put("maneuver", JSONObject().put("type", type).put("modifier", way)).apply(extra)
+        assertEquals(null, Turns.osrm(s("depart", "", 1.0, "A"), 0.0))
+        assertEquals("Turn right onto Main St", Turns.osrm(s("turn", "right", 1.0, "Main St"), 0.0)!!.text)
+        assertEquals("Turn slightly left onto A", Turns.osrm(s("turn", "slight left", 1.0, "A"), 0.0)!!.text)
+        assertEquals("Keep left onto A", Turns.osrm(s("fork", "slight left", 1.0, "A"), 0.0)!!.text)
+        assertEquals("Take exit 12 on the right toward Brandon", Turns.osrm(s("off ramp", "slight right", 1.0, "") { put("exits", "12").put("destinations", "Brandon") }, 0.0)!!.text)
+    }
+
+    @Test fun turnWording() {
+        assertEquals("2.4 km", Turns.distance(2.4))
+        assertEquals("350 m", Turns.distance(.36))
+        assertEquals("40 m", Turns.distance(.042))
+        assertEquals("1 kilometre", Turns.spoken(1.02))
+        assertEquals("1.5 kilometres", Turns.spoken(1.4))
+        assertEquals("50 metres", Turns.spoken(.01))
+        assertEquals(1, Turns.stage(2.0, 72.0, 100.0))
+        assertEquals(0, Turns.stage(2.0, 144.0, 50.0))
+        assertEquals(2, Turns.stage(.4, 30.0, 50.0))
+        assertEquals(3, Turns.stage(.09, 6.5, 50.0))
+        assertEquals("40 sec", TripEngine.away(41.0))
+        assertEquals("3 min", TripEngine.away(182.0))
+    }
+
+    @Test fun aMealCountsAndRestartsTheBreakClock() {
+        val r = Fake.route()
+        val s = Settings()
+        fun plan(own: List<Own>) = Planner.plan(r, emptyList(), emptyList(), 0.0, 1_800_000_000L, 87.0, 0.0, s.copy(per100 = 1.0), own)
+        val p = plan(listOf(Own(190.0, "Grill", 49.9, -99.0, 0, StopKind.RESTAURANT, 60)))
+        val meal = p.stops.first()
+        assertEquals("Restaurant", meal.kind)
+        assertEquals(1_800_000_000L + r.secAt(190.0).toLong(), meal.eta)
+        // The next break is two hours after the meal, not two hours after leaving.
+        assertTrue(p.stops.drop(1).all { r.secAt(it.km) - r.secAt(190.0) > 1.4 * 3600 })
+        assertEquals(p.startEpoch + r.totalSec.toLong() + p.stopMinutes * 60, p.arrival, 5)
+        // A night after a meal still gets its morning worked back from the deadline.
+        val by = 1_800_000_000L + 30 * 3600
+        val q = Planner.plan(r, emptyList(), emptyList(), 0.0, 1_800_000_000L, 87.0, 0.0, s, listOf(
+            Own(290.0, "Virden", 50.0, -101.0, -21600), Own(400.0, "Diner", 50.0, -102.0, -21600, StopKind.FAST_FOOD, 20)), by)
+        assertTrue(q.stops.map { it.own }.containsAll(listOf(StopKind.NIGHT, StopKind.FAST_FOOD)))
+        assertTrue(q.arrival <= by - 1700)
+    }
+
+    private fun assertEquals(a: Long, b: Long, slack: Int) = assertTrue("$a vs $b", Math.abs(a - b) <= slack)
+
+    @Test fun nearbyPlacesAreSortedByDetour() {
+        val r = Fake.route()
+        val a = r.pointAt(207.0)
+        val l = com.jason.roadtrip.net.Search.nearOf(listOf(
+            com.jason.roadtrip.net.Place("Far", "", a.lat + .03, a.lon), com.jason.roadtrip.net.Place("Close", "", a.lat + .001, a.lon),
+            com.jason.roadtrip.net.Place("Too far", "", a.lat + .09, a.lon)), r, 207.0)
+        assertEquals(listOf("Close", "Far"), l.map { it.place.name })
+    }
+
+    @Test fun directionsAndStopKindsSurviveSaving() {
+        val f = Fake.trip(1_800_000_000L)
+        val t = f.copy(vias = listOf(Via("Lunch", 49.9, -99.0, true, 100.0, StopKind.RESTAURANT)))
+        val u = TripJson.read(JSONObject(TripJson.write(t).toString()))
+        assertEquals(t.vias, u.vias)
+        assertEquals(t.route.turns, u.route.turns)
+        // Written by an older build: a yes/no for overnight, and no directions.
+        val o = TripJson.write(t).apply { remove("turns"); getJSONArray("vias").getJSONArray(0).put(5, true) }
+        val v = TripJson.read(JSONObject(o.toString()))
+        assertEquals(StopKind.NIGHT, v.vias.single().kind)
+        assertTrue(v.route.turns.isEmpty())
     }
 }

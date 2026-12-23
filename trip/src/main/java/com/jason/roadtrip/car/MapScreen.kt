@@ -18,6 +18,7 @@ import androidx.core.graphics.drawable.IconCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import com.jason.roadtrip.DriveService
+import com.jason.roadtrip.Guide
 import com.jason.roadtrip.R
 import com.jason.roadtrip.TripEngine
 import com.jason.roadtrip.render.CarLayout
@@ -36,12 +37,14 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
     private var stable: Rect? = null
     private var visible: Rect? = null
     private var queued = false
-    private var hadTrip: Boolean? = null
+    private var buttons = ""
     private val changed = {
         redrawSoon()
-        // The buttons only differ between "no trip" and "trip", so only then ask for a new template.
-        if (hadTrip != (TripEngine.trip != null)) invalidate()
+        // Ask for a new template only when the buttons change.
+        if (buttons != buttonKey()) invalidate()
     }
+
+    private fun buttonKey() = "${TripEngine.trip != null} ${TripEngine.driving} ${TripEngine.guide} ${TripEngine.held}"
 
     init {
         lifecycle.addObserver(this)
@@ -64,29 +67,32 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
 
     override fun onGetTemplate(): Template {
         val has = TripEngine.trip != null
-        hadTrip = has
+        buttons = buttonKey()
         val strip = ActionStrip.Builder()
         if (has) {
             strip.addAction(Action.Builder().setIcon(icon(R.drawable.ic_list)).setTitle("Ahead")
                 .setOnClickListener { screenManager.push(AheadScreen(carContext)) }.build())
-            strip.addAction(Action.Builder().setIcon(icon(R.drawable.ic_cloud)).setOnClickListener {
-                TripEngine.toggleWx()
-                toast(if (TripEngine.wxNow) "Weather right now" else "Weather when you get there")
+            val talking = TripEngine.guide == Guide.VOICE && !TripEngine.held
+            if (TripEngine.driving) strip.addAction(Action.Builder().setIcon(icon(if (talking) R.drawable.ic_voice else R.drawable.ic_mute)).setOnClickListener {
+                TripEngine.setGuide(if (talking) Guide.SILENT else Guide.VOICE)
+                toast(if (talking) "Directions are silent" else "Directions are spoken")
             }.build())
+            else strip.addAction(Action.Builder().setIcon(icon(R.drawable.ic_cloud)).setOnClickListener { toggleWeather(carContext) }.build())
             strip.addAction(Action.Builder().setIcon(icon(R.drawable.ic_fuel)).setOnClickListener {
                 TripEngine.filledUp()
                 toast("Tank set to full")
             }.build())
         }
         strip.addAction(Action.Builder().setIcon(icon(R.drawable.ic_search))
-            .setOnClickListener { screenManager.push(FindScreen(carContext)) }.build())
+            .setOnClickListener { screenManager.push(if (TripEngine.trip != null) MenuScreen(carContext) else FindScreen(carContext)) }.build())
 
         val map = ActionStrip.Builder()
             .addAction(Action.Builder().setIcon(icon(R.drawable.ic_plus)).setOnClickListener { zoom(1.0) }.build())
             .addAction(Action.Builder().setIcon(icon(R.drawable.ic_minus)).setOnClickListener { zoom(-1.0) }.build())
             .addAction(Action.Builder().setIcon(icon(R.drawable.ic_route)).setOnClickListener {
                 // From a moved map, first go back to the whole route; after that, swap views.
-                if (layout.free) layout.follow = false else layout.follow = !layout.follow
+                if (TripEngine.closeUp()) layout.wide = !layout.wide && !layout.free
+                else if (layout.free) layout.follow = false else layout.follow = !layout.follow
                 layout.free = false
                 redrawSoon()
             }.build())

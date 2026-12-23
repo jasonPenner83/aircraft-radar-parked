@@ -25,6 +25,7 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
@@ -38,6 +39,7 @@ import com.jason.roadtrip.core.Risk
 import com.jason.roadtrip.core.Settings
 import com.jason.roadtrip.core.Sky
 import com.jason.roadtrip.core.Stop
+import com.jason.roadtrip.core.StopKind
 import com.jason.roadtrip.core.Wx
 import com.jason.roadtrip.net.MapsShare
 import com.jason.roadtrip.net.Place
@@ -62,6 +64,7 @@ class MainActivity : Activity() {
     private var lastKey = ""
     /** Set while the search box is picking a stop instead of a destination. */
     private var addingStop = false
+    private var pickedKind: StopKind? = null
     private val changed: () -> Unit = { refresh() }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -234,9 +237,8 @@ class MainActivity : Activity() {
     private fun choose(p: Place) {
         if (addingStop && TripEngine.trip != null) {
             clearSearch()
-            AlertDialog.Builder(this).setTitle(p.name)
-                .setItems(arrayOf("Pass through or stop briefly", "Sleep here overnight")) { _, w -> TripEngine.addStop(p, w == 1) }
-                .show()
+            val kind = pickedKind
+            if (kind != null) TripEngine.addStop(p, kind) else kindDialog(p.name) { TripEngine.addStop(p, it) }
             return
         }
         clearSearch()
@@ -249,8 +251,11 @@ class MainActivity : Activity() {
         if (!shown) return
         map.invalidate()
         val e = TripEngine
+        // Directions are no use on a screen that went dark.
+        if (e.guiding) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // Rebuild the list only when something in it changed, not on every GPS fix.
-        val key = "${e.busy}|${e.error}|${e.driving}|${e.trip?.hashCode()}|${e.plan?.hashCode()}|${e.wxNow}|${e.fuelPct()?.toInt()}|${e.truckAt}|${e.recents.size}|${e.startGapKm() > 5}"
+        val key = "${e.busy}|${e.error}|${e.driving}|${e.trip?.hashCode()}|${e.plan?.hashCode()}|${e.wxNow}|${e.fuelPct()?.toInt()}|${e.truckAt}|${e.recents.size}|${e.startGapKm() > 5}|${e.guide}|${e.held}"
         if (key == lastKey) return
         lastKey = key
         body.removeAllViews()
@@ -292,8 +297,12 @@ class MainActivity : Activity() {
             button("Clear trip", false) { e.clearTrip() },
         ).pad(0, 8, 0, 0))
         body.addView(row(
-            button("Add a stop", false) { startAddingStop() },
+            button("Add a stop", false) { addDialog() },
             button(if (t.arriveBy > 0) "By ${e.time(t.arriveBy, t.offsetAt(t.route.totalKm))}" else "Arrive by…", false) { arriveDialog() },
+        ).pad(0, 8, 0, 0))
+        body.addView(row(
+            button("Directions: ${if (e.held) "paused" else e.guide.label}", false) { guideDialog() },
+            button("Share my ETA", false) { shareEta() },
         ).pad(0, 8, 0, 14))
         fuelText()?.let { body.addView(label(it, 13f, Ink.DIM).pad(0, 0, 0, 12)) }
         Ahead.spareText(p)?.let { spare ->
@@ -357,8 +366,7 @@ class MainActivity : Activity() {
             when (i.kind) {
                 Ahead.Kind.FUEL -> Icons.pump(c, s / 2, s / 2, s * .7f, Ink.TEXT, Ink.BG)
                 Ahead.Kind.BREAK -> Icons.cup(c, s / 2, s / 2, s * .7f, Ink.TEXT)
-                Ahead.Kind.NIGHT -> Icons.bed(c, s / 2, s / 2, s * .75f, Ink.TEXT)
-                Ahead.Kind.STOP -> Icons.pin(c, s / 2, s / 2, s * .85f, Ink.TEXT, Ink.BG)
+                Ahead.Kind.STOP, Ahead.Kind.NIGHT -> Icons.own(c, i.own ?: StopKind.PASS, s / 2, s / 2, s * .7f, Ink.TEXT, Ink.BG)
                 Ahead.Kind.ARRIVE -> Icons.flag(c, s / 2, s / 2, s * .7f, Ink.GREEN)
                 else -> Icons.sky(c, i.wx?.sky ?: Sky.CLOUDY, i.wx?.day ?: true, s / 2, s / 2, s * .9f)
             }
@@ -370,11 +378,13 @@ class MainActivity : Activity() {
         val t = TripEngine.trip ?: return
         val km = TripEngine.kmNow
         val own = t.vias.filter { it.km > km }.map { it.km to LatLon(it.lat, it.lon) }
-        val planned = TripEngine.plan?.stops?.filter { it.km > km && it.real }?.map { it.km to LatLon(it.lat, it.lon) } ?: emptyList()
+        val planned = TripEngine.plan?.stops?.filter { it.km > km && it.real && it.own == null }?.map { it.km to LatLon(it.lat, it.lon) } ?: emptyList()
         open(mapsUrl(t.dest, waypoints(own, planned)))
     }
 
     private fun open(url: String) {
+        // Google Maps gives the directions from here, so two voices don't talk over each other.
+        if (TripEngine.driving) TripEngine.holdGuide()
         val i = Intent(Intent.ACTION_VIEW, Uri.parse(url))
         runCatching { startActivity(Intent(i).setPackage("com.google.android.apps.maps")) }
             .recoverCatching { startActivity(i) }
@@ -406,30 +416,85 @@ class MainActivity : Activity() {
             }.show()
     }
 
-    private fun startAddingStop() {
+    private fun kindDialog(title: String, f: (StopKind) -> Unit) {
+        val s = TripEngine.settings
+        val names = StopKind.entries.map { if (s.minutes(it) > 0) "${it.label} (${s.minutes(it)} min)" else it.label }
+        AlertDialog.Builder(this).setTitle(title).setItems(names.toTypedArray()) { _, w -> f(StopKind.entries[w]) }.show()
+    }
+
+    private fun addDialog() {
+        val kinds = listOf(StopKind.FAST_FOOD, StopKind.RESTAURANT, StopKind.BREAK, StopKind.NIGHT)
+        AlertDialog.Builder(this).setTitle("What kind of stop?")
+            .setItems(arrayOf("Fast food", "Restaurant", "Break", "Overnight", "A place I know")) { _, w ->
+                if (w == 4) startAddingStop(null) else spotDialog(kinds[w])
+            }.show()
+    }
+
+    /** Which town, by the time you'd be there. */
+    private fun spotDialog(kind: StopKind) {
+        val l = Ahead.spots(TripEngine, kind, 12)
+        AlertDialog.Builder(this).setTitle("${kind.label}: where?")
+            .setItems((l.map { "${it.name}\n${it.detail}" } + "Search for a place").toTypedArray()) { _, w ->
+                if (w == l.size) startAddingStop(kind) else nearDialog(kind, l[w].km, l[w].name)
+            }.show()
+    }
+
+    private fun nearDialog(kind: StopKind, km: Double, name: String) {
+        val r = TripEngine.trip?.route ?: return
+        toast("Looking around $name")
+        io.execute {
+            val f = runCatching { Search.near(r, listOf(km), kind) }
+            main.post {
+                if (isFinishing || isDestroyed) return@post
+                val l = f.getOrDefault(emptyList())
+                if (l.isEmpty()) return@post toast(if (f.isSuccess) "Nothing mapped around $name. Try another town, or search by name." else "Search isn't answering. Check your connection.")
+                AlertDialog.Builder(this).setTitle("${kind.label} around $name")
+                    .setItems(l.map { "${it.place.name}\n${it.offText()}" }.toTypedArray()) { _, w -> TripEngine.addStop(l[w].place, kind) }.show()
+            }
+        }
+    }
+
+    private fun startAddingStop(kind: StopKind?) {
         addingStop = true
+        pickedKind = kind
         search.hint = "Where do you want to stop?"
         search.requestFocus()
         getSystemService(InputMethodManager::class.java).showSoftInput(search, 0)
     }
 
+    private fun guideDialog() {
+        AlertDialog.Builder(this).setTitle("Turn-by-turn directions")
+            .setItems(arrayOf("Spoken and on screen", "On screen only", "Off")) { _, w -> TripEngine.setGuide(Guide.entries[w]) }.show()
+    }
+
+    /** Opens the share sheet with a message; who it goes to is up to the driver. */
+    private fun shareEta() {
+        val text = Ahead.shareText(TripEngine) ?: return
+        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), "Share your ETA"))
+    }
+
     private fun stopDialog(i: Ahead.Item, go: () -> Unit) {
         val at = i.nav ?: return
-        val night = i.kind == Ahead.Kind.NIGHT
         AlertDialog.Builder(this).setTitle(i.name)
-            .setItems(arrayOf("Navigate there", if (night) "Don't sleep here" else "Sleep here overnight", "Remove this stop")) { _, w ->
+            .setItems(arrayOf("Navigate there in Google Maps", "Change what it's for (${(i.own ?: StopKind.PASS).label.lowercase()})", "Remove this stop")) { _, w ->
                 when (w) {
                     0 -> go()
-                    1 -> TripEngine.setNight(at, !night)
+                    1 -> kindDialog(i.name) { TripEngine.setKind(at, it) }
                     else -> TripEngine.removeStop(at)
                 }
             }.show()
     }
 
     private fun skipDialog(i: Ahead.Item, s: Stop, go: () -> Unit) {
-        AlertDialog.Builder(this).setTitle(i.name)
-            .setItems(arrayOf("Navigate there", "Skip this stop\n${Ahead.skipText(s)}")) { _, w -> if (w == 0) go() else TripEngine.skip(s) }
-            .show()
+        val opts = ArrayList<Pair<String, () -> Unit>>()
+        if (s.real) opts += "Guide me there" to { TripEngine.guideTo(s) }
+        opts += "Navigate there in Google Maps" to go
+        opts += "Skip this stop\n${Ahead.skipText(s)}" to { TripEngine.skip(s) }
+        if (s.rest) {
+            opts += "Fast food around here instead" to { nearDialog(StopKind.FAST_FOOD, s.km, s.town.ifEmpty { s.name }) }
+            opts += "Restaurant around here instead" to { nearDialog(StopKind.RESTAURANT, s.km, s.town.ifEmpty { s.name }) }
+        }
+        AlertDialog.Builder(this).setTitle(i.name).setItems(opts.map { it.first }.toTypedArray()) { _, w -> opts[w].second() }.show()
     }
 
     /** The time picked is local time at the destination. */
@@ -476,6 +541,8 @@ class MainActivity : Activity() {
         val every = field("Take a break every (minutes of driving)", "${s.breakEveryMin}")
         val len = field("Break length (minutes)", "${s.breakMin}")
         val fill = field("Fuel stop length (minutes)", "${s.fuelMin}")
+        val fast = field("Fast food stop length (minutes)", "${s.fastMin}")
+        val meal = field("Restaurant stop length (minutes)", "${s.mealMin}")
         AlertDialog.Builder(this).setTitle("Truck and breaks").setView(ScrollView(this).apply { addView(box) })
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Save") { _, _ ->
@@ -484,6 +551,7 @@ class MainActivity : Activity() {
                     tank.d(s.tankL, 20.0, 400.0), per.d(s.per100, 4.0, 60.0), res.d(s.reservePct, 0.0, 60.0), price.d(s.price, 0.1, 10.0),
                     every.d(s.breakEveryMin.toDouble(), 20.0, 600.0).toInt(), len.d(s.breakMin.toDouble(), 0.0, 180.0).toInt(),
                     fill.d(s.fuelMin.toDouble(), 0.0, 60.0).toInt(),
+                    fast.d(s.fastMin.toDouble(), 0.0, 180.0).toInt(), meal.d(s.mealMin.toDouble(), 0.0, 300.0).toInt(),
                 ))
             }.show()
     }
@@ -589,6 +657,11 @@ class TripMapView(c: Context) : View(c) {
     private val tiles = TileStore(c) { invalidate() }
     private val ren = TripRenderer(tiles)
     var free = false
+        set(v) {
+            field = v
+            freeAt = System.currentTimeMillis()
+        }
+    private var freeAt = 0L
     private var fitFor: Any? = null
 
     private val scale = ScaleGestureDetector(c, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -631,18 +704,24 @@ class TripMapView(c: Context) : View(c) {
     override fun onDraw(c: Canvas) {
         val d = resources.displayMetrics.density
         ren.dp = d
-        val t = TripEngine.trip
+        val e = TripEngine
+        val t = e.trip
         if (t?.route !== fitFor) {
             fitFor = t?.route
             free = false
         }
-        if (!free) {
+        val banner = if (e.guiding) 120 * d else 0f
+        if (free && e.guiding && System.currentTimeMillis() - freeAt > 20_000) free = false
+        if (!free && e.closeUp()) {
+            ren.cam.fit(TripRenderer.closeUp(e), RectF(34 * d, banner + 30 * d, width - 34 * d, height - 30 * d), width, height, ren.tileSize(), 16.0)
+        } else if (!free) {
             val pts = t?.route?.pts?.let { p -> p.filterIndexed { i, _ -> i % (p.size / 400).coerceAtLeast(1) == 0 } + p.last() }
-            if (pts != null) ren.cam.fit(pts, RectF(34 * d, 34 * d, width - 34 * d, height - 30 * d), width, height, ren.tileSize())
+            if (pts != null) ren.cam.fit(pts, RectF(34 * d, banner + 34 * d, width - 34 * d, height - 30 * d), width, height, ren.tileSize())
             else TripEngine.here?.let { ren.cam.fit(listOf(it), RectF(0f, 0f, width.toFloat(), height.toFloat()), width, height, ren.tileSize(), 9.0) }
         }
         ren.map(c, width, height, RectF(0f, 0f, width.toFloat(), height.toFloat()))
-        ren.route(c, width, height, TripEngine)
+        ren.route(c, width, height, e)
+        if (e.guiding) ren.turn(c, RectF(8 * d, 8 * d, width - 8 * d, banner), e)
     }
 
     fun close() = tiles.close()

@@ -11,7 +11,16 @@ data class Settings(
     val breakEveryMin: Int = 120,
     val breakMin: Int = 15,
     val fuelMin: Int = 10,
+    val fastMin: Int = 20,
+    val mealMin: Int = 60,
 ) {
+    fun minutes(k: StopKind) = when (k) {
+        StopKind.BREAK -> breakMin
+        StopKind.FAST_FOOD -> fastMin
+        StopKind.RESTAURANT -> mealMin
+        else -> 0
+    }
+
     val reserveL get() = tankL * reservePct / 100
 
     /** Fuel per 100 km at a steady speed. [per100] is taken as the figure for 100 km/h. */
@@ -28,6 +37,11 @@ data class Settings(
             return (12000 + v * v) / 22000
         }
     }
+}
+
+/** What a stop of the driver's own is for. [PASS] only shapes the route and takes no time. */
+enum class StopKind(val label: String) {
+    PASS("Pass through"), BREAK("Break"), FAST_FOOD("Fast food"), RESTAURANT("Restaurant"), NIGHT("Overnight")
 }
 
 /** Somewhere mapped next to the route. */
@@ -59,14 +73,18 @@ data class Stop(
     val open24: Boolean,
     /** False when no station is mapped here, only the point where one is needed. */
     val real: Boolean,
-    /** Sleeping here. [minutes] then runs until the morning's start. */
-    val night: Boolean = false,
+    /** Set for a stop the driver added. For a night, [minutes] runs until the morning's start. */
+    val own: StopKind? = null,
 ) {
-    val kind get() = if (night) "Overnight" else if (fuel && rest) "Fuel + break" else if (fuel) "Fuel" else "Break"
+    val night get() = own == StopKind.NIGHT
+    val kind get() = own?.label ?: if (fuel && rest) "Fuel + break" else if (fuel) "Fuel" else "Break"
 }
 
-/** A place on the route to sleep. [offsetSec] is its time zone, for a sensible morning start. */
-data class Night(val km: Double, val name: String, val lat: Double, val lon: Double, val offsetSec: Int)
+/** A stop the driver wants. [offsetSec] is its time zone, for a sensible morning start after a night. */
+data class Own(
+    val km: Double, val name: String, val lat: Double, val lon: Double, val offsetSec: Int,
+    val kind: StopKind = StopKind.NIGHT, val minutes: Int = 0,
+)
 
 /** A planned stop the driver doesn't want: [rest] skips a break there, [fuel] rules out that station. */
 data class Skip(val km: Double, val lat: Double, val lon: Double, val rest: Boolean, val fuel: Boolean)
@@ -111,7 +129,7 @@ object Planner {
     private const val HOUR = 3600L
 
     /**
-     * Plans the drive, split at each night. The last morning's start is worked back from [arriveBy]
+     * Plans the drive, split at each stop the driver chose. The last morning's start is worked back from [arriveBy]
      * when there is one (but no later than 10:00); other mornings start at 8:00 local time.
      */
     fun plan(
@@ -123,7 +141,7 @@ object Planner {
         fuelL: Double,
         sinceBreakSec: Double,
         s: Settings,
-        nights: List<Night> = emptyList(),
+        own: List<Own> = emptyList(),
         arriveBy: Long = 0,
         skips: List<Skip> = emptyList(),
     ): Itinerary {
@@ -133,42 +151,44 @@ object Planner {
         val noFuel = skips.filter { it.fuel }
         @Suppress("NAME_SHADOWING")
         val pois = pois.filter { p -> noFuel.none { it.lat == p.lat && it.lon == p.lon } }
-        val ahead = nights.filter { it.km > fromKm && it.km < route.totalKm }.sortedBy { it.km }
-        var pos = fromKm
-        var start = startEpoch
-        var fuel = fuelL
-        var awake = sinceBreakSec
-        for ((i, n) in ahead.withIndex()) {
-            val day = leg(route, pois, towns, pos, n.km, start, fuel, awake, s, noBreak)
+        val ahead = own.filter { it.km > fromKm && it.km < route.totalKm }.sortedBy { it.km }
+        val lastNight = ahead.indexOfLast { it.kind == StopKind.NIGHT }
+
+        /** Drives from [from] through stops [k] and on, adding to [stops], and returns the last stretch. */
+        fun run(from: Double, start: Long, fuel: Double, awake: Double, k: Int, stops: MutableList<Stop>, warnings: MutableList<String>): Leg {
+            val n = ahead.getOrNull(k)
+            val day = leg(route, pois, towns, from, n?.km ?: route.totalKm, start, fuel, awake, s, noBreak)
             stops += day.stops
             warnings += day.warnings
-            fuel = day.fuel
+            if (n == null) return day
             val eta = day.end
-            var go = morning(eta, n.offsetSec, 8)
-            if (arriveBy > 0 && i == ahead.size - 1) {
-                val rest = leg(route, pois, towns, n.km, route.totalKm, 0, fuel, 0.0, s, noBreak).end
-                val latest = arriveBy - CUSHION - rest
-                go = min(latest, morning(eta, n.offsetSec, 10))
-                if (go < eta + HOUR) {
-                    warnings += "There's no time to sleep in ${n.name} and still arrive by your set time. Leave earlier."
-                    go = eta + 8 * HOUR
+            var go = eta + n.minutes * 60L
+            if (n.kind == StopKind.NIGHT) {
+                go = morning(eta, n.offsetSec, 8)
+                if (arriveBy > 0 && k == lastNight) {
+                    val rest = run(n.km, 0, day.fuel, 0.0, k + 1, ArrayList(), ArrayList()).end
+                    go = min(arriveBy - CUSHION - rest, morning(eta, n.offsetSec, 10))
+                    if (go < eta + HOUR) {
+                        warnings += "There's no time to sleep in ${n.name} and still arrive by your set time. Leave earlier."
+                        go = eta + 8 * HOUR
+                    }
                 }
+                val asleep = go - eta
+                if (asleep in HOUR until 8 * HOUR)
+                    warnings += "Only ${asleep / HOUR} h ${asleep % HOUR / 60} min in ${n.name}. Leaving earlier gives you a longer night."
             }
-            val asleep = go - eta
-            if (asleep in HOUR until 8 * HOUR)
-                warnings += "Only ${asleep / HOUR} h ${asleep % HOUR / 60} min in ${n.name}. Leaving earlier gives you a longer night."
+            val minutes = ((go - eta) / 60).toInt()
             stops += Stop(
-                n.km, n.lat, n.lon, n.name, "", false, true, eta, (asleep / 60).toInt(),
-                (fuel / s.tankL * 100).toInt(), 0.0, false, true, night = true,
+                n.km, n.lat, n.lon, n.name, "", false, minutes >= 10, eta, minutes,
+                (day.fuel / s.tankL * 100).toInt(), 0.0, false, true, own = n.kind,
             )
-            start = eta + asleep / 60 * 60
-            pos = n.km
-            awake = 0.0
+            return run(n.km, eta + minutes * 60L, day.fuel, if (minutes >= 10) 0.0 else day.awake, k + 1, stops, warnings)
         }
-        val last = leg(route, pois, towns, pos, route.totalKm, start, fuel, awake, s, noBreak)
+
+        val last = run(fromKm, startEpoch, fuelL, sinceBreakSec, 0, stops, warnings)
         return Itinerary(
-            route, fromKm, startEpoch, stops + last.stops, (route.totalKm - fromKm) * s.per100 / 100,
-            (last.fuel / s.tankL * 100).toInt(), (warnings + last.warnings).distinct(), arriveBy,
+            route, fromKm, startEpoch, stops, (route.totalKm - fromKm) * s.per100 / 100,
+            (last.fuel / s.tankL * 100).toInt(), warnings.distinct(), arriveBy,
         )
     }
 
@@ -180,7 +200,7 @@ object Planner {
         return (if (at >= t) at else at + 86400) - offset
     }
 
-    private class Leg(val stops: List<Stop>, val warnings: List<String>, val fuel: Double, val end: Long)
+    private class Leg(val stops: List<Stop>, val warnings: List<String>, val fuel: Double, val end: Long, val awake: Double)
 
     /** Fuel and break stops for one stretch of driving. */
     private fun leg(
@@ -286,7 +306,8 @@ object Planner {
             pos = km
         }
         val left = max(0.0, fuel - (end - pos) * lPerKm)
-        return Leg(stops, warnings, left, clock + (route.secAt(end) - route.secAt(pos)).toLong())
+        return Leg(stops, warnings, left, clock + (route.secAt(end) - route.secAt(pos)).toLong(),
+            awake + route.secAt(end) - route.secAt(pos))
     }
 
     /** Best place in the last stretch before [target]: late, close to the road, open at night. */

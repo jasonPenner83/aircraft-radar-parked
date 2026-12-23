@@ -10,7 +10,9 @@ import android.os.Looper
 import com.jason.roadtrip.core.Geo
 import com.jason.roadtrip.core.Itinerary
 import com.jason.roadtrip.core.LatLon
-import com.jason.roadtrip.core.Night
+import com.jason.roadtrip.core.Carry
+import com.jason.roadtrip.core.Move
+import com.jason.roadtrip.core.Own
 import com.jason.roadtrip.core.Pace
 import com.jason.roadtrip.core.Planner
 import com.jason.roadtrip.core.Poi
@@ -19,6 +21,9 @@ import com.jason.roadtrip.core.Route
 import com.jason.roadtrip.core.Settings
 import com.jason.roadtrip.core.Skip
 import com.jason.roadtrip.core.Stop
+import com.jason.roadtrip.core.StopKind
+import com.jason.roadtrip.core.Turn
+import com.jason.roadtrip.core.Turns
 import com.jason.roadtrip.core.Town
 import com.jason.roadtrip.core.WxPoint
 import com.jason.roadtrip.net.Along
@@ -36,7 +41,12 @@ import java.util.concurrent.Executors
 import kotlin.math.exp
 
 /** A point the driver asked to go through: a [stop] they added, or just a point that shapes the route. */
-data class Via(val name: String, val lat: Double, val lon: Double, val stop: Boolean, val km: Double = 0.0, val night: Boolean = false)
+data class Via(val name: String, val lat: Double, val lon: Double, val stop: Boolean, val km: Double = 0.0, val kind: StopKind = StopKind.PASS) {
+    val night get() = kind == StopKind.NIGHT
+}
+
+/** How directions are given. */
+enum class Guide(val label: String) { VOICE("voice"), SILENT("silent"), OFF("off") }
 
 /** Everything known about the current trip. Replaced as a whole, so drawing code never sees half a change. */
 class Trip(
@@ -76,6 +86,11 @@ class Alert(val id: Int, val title: String, val text: String, val icon: Int, val
 object TripEngine {
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
+    /** New routes on their own thread: one can't wait behind a slow weather or station lookup. */
+    private val roads = Executors.newSingleThreadExecutor()
+    private var rerouting = false
+    /** Weather, stations or limits are still being looked up for this trip. */
+    private var filling = false
     private val listeners = LinkedHashSet<() -> Unit>()
     private lateinit var app: Context
     private var job = 0
@@ -155,16 +170,13 @@ object TripEngine {
         val id = ++job
         error = null
         busy = "Finding the route to ${dest.name}"
+        rerouting = false
         changed()
         io.execute {
             try {
                 val route = Router.route(listOf(start) + vias.map { LatLon(it.lat, it.lon) } + LatLon(dest.lat, dest.lon))
                 var at = 0.0
                 val keep = trip?.takeIf { it.dest == dest }?.skips ?: emptyList()
-                val placed = vias.map { v ->
-                    at = route.firstPass(LatLon(v.lat, v.lon), at)
-                    v.copy(km = at)
-                }
                 sync(id) {
                     if (!driving) {
                         gainedSec = 0.0
@@ -172,10 +184,7 @@ object TripEngine {
                     }
                     alerted.clear()
                     lastFuelAlertKm = NEVER
-                    trip = Trip(dest, if (depart > 0) depart else now(), route, vias = placed, arriveBy = arriveBy, skips = keep.mapNotNull { k ->
-                        val at = route.snap(LatLon(k.lat, k.lon))
-                        if (at.offKm < 10 && at.km > 0) k.copy(km = at.km) else null
-                    })
+                    trip = Trip(dest, if (depart > 0) depart else now(), route, vias = place(route, vias), arriveBy = arriveBy, skips = place(route, keep))
                     kmNow = 0.0
                     if (fuelL.isNaN()) fuelL = settings.tankL
                     recents = (listOf(dest) + recents.filter { it.name != dest.name || it.detail != dest.detail }).take(8)
@@ -183,45 +192,56 @@ object TripEngine {
                     busy = "Checking the weather on the way"
                     save()
                 }
-                var gaps = listOf<String>()
-                try {
-                    loadWx(id)
-                } catch (e: Exception) {
-                    gaps = gaps + "Weather didn't load (${e.message})."
-                }
-                post(id) { busy = "Finding fuel and rest stops" }
-                try {
-                    val f = Along.parse(Along.load(route), route)
-                    sync(id) {
-                        // The forecast points were loaded before the town names were known.
-                        trip = trip?.let { t ->
-                            t.copy(pois = f.pois, towns = f.towns, wx = t.wx.mapIndexed { i, w ->
-                                if (i == t.wx.size - 1) w else w.named(nameAt(f.towns, w.km))
-                            })
-                        }
-                        replan()
-                    }
-                } catch (e: Exception) {
-                    gaps = gaps + "Fuel stations didn't load (${e.message}). Stops show where you'll need one."
-                }
-                post(id) {
-                    trip = trip?.copy(gaps = gaps)
-                    busy = "Reading speed limits"
-                    replan()
-                    save()
-                }
-                val n = Router.loadLimits(route) { post(id) { } }
-                post(id) {
-                    if (n == 0) trip = trip?.copy(gaps = gaps + "Speed limits didn't load, so the pace meter is off.")
-                    busy = null
-                    save()
-                }
+                fill(id, route)
             } catch (e: Exception) {
                 post(id) {
                     busy = null
                     error = e.message ?: "Planning failed"
                 }
             }
+        }
+    }
+
+    /** Looks up weather, stations and limits for [route]. Runs on the io thread. */
+    private fun fill(id: Int, route: Route) {
+        if (id != job) return
+        post(id) {
+            busy = "Checking the weather on the way"
+            filling = true
+        }
+        var gaps = listOf<String>()
+        try {
+            loadWx(id)
+        } catch (e: Exception) {
+            gaps = gaps + "Weather didn't load (${e.message})."
+        }
+        post(id) { busy = "Finding fuel and rest stops" }
+        try {
+            val f = Along.parse(Along.load(route), route)
+            sync(id) {
+                // The forecast points were loaded before the town names were known.
+                trip = trip?.let { t ->
+                    t.copy(pois = f.pois, towns = f.towns, wx = t.wx.mapIndexed { i, w ->
+                        if (i == t.wx.size - 1) w else w.named(nameAt(f.towns, w.km))
+                    })
+                }
+                replan()
+            }
+        } catch (e: Exception) {
+            gaps = gaps + "Fuel stations didn't load (${e.message}). Stops show where you'll need one."
+        }
+        post(id) {
+            trip = trip?.copy(gaps = gaps)
+            busy = "Reading speed limits"
+            replan()
+            save()
+        }
+        val n = Router.loadLimits(route) { post(id) { } }
+        post(id) {
+            if (n == 0) trip = trip?.copy(gaps = gaps + "Speed limits didn't load, so the pace meter is off.")
+            busy = null
+            filling = false
+            save()
         }
     }
 
@@ -276,7 +296,7 @@ object TripEngine {
         val start = if (driving) now() else maxOf(t.departEpoch, now())
         val fuel = if (later()) settings.tankL * startPct / 100 else if (fuelL.isNaN()) settings.tankL else fuelL
         plan = Planner.plan(t.route, t.pois, t.towns, kmNow, start, fuel, sinceBreakSec, settings,
-            nights(t), t.arriveBy, t.skips)
+            own(t), t.arriveBy, t.skips)
         lastPlan = now()
     }
 
@@ -350,24 +370,27 @@ object TripEngine {
         coverWx()
     }
 
-    /** Turns sleeping at one of the driver's stops on or off. */
-    fun setNight(at: LatLon, night: Boolean) {
-        trip = trip?.let { t -> t.copy(vias = t.vias.map { if (it.lat == at.lat && it.lon == at.lon) it.copy(night = night) else it }) }
+    /** Changes what one of the driver's stops is for. */
+    fun setKind(at: LatLon, kind: StopKind) {
+        trip = trip?.let { t -> t.copy(vias = t.vias.map { if (it.lat == at.lat && it.lon == at.lon) it.copy(kind = kind) else it }) }
         replan()
         save()
         changed()
         coverWx()
     }
 
+    /** Runs the route right up to a planned stop. A break becomes the driver's own; fuel stays planned. */
+    fun guideTo(s: Stop) = addStop(Place(s.name, s.town, s.lat, s.lon), if (s.fuel) StopKind.PASS else StopKind.BREAK)
+
     /** Adds a stop where it lengthens the trip least, and plans the route again. */
-    fun addStop(p: Place, night: Boolean = false) {
+    fun addStop(p: Place, kind: StopKind = StopKind.PASS) {
         val t = trip ?: return
         val from = here ?: t.route.pts.first()
         val left = t.vias.filter { it.km > kmNow }
         val line = listOf(from) + left.map { LatLon(it.lat, it.lon) } + LatLon(t.dest.lat, t.dest.lon)
         val new = LatLon(p.lat, p.lon)
         val i = (0 until line.size - 1).minByOrNull { Geo.km(line[it], new) + Geo.km(new, line[it + 1]) - Geo.km(line[it], line[it + 1]) } ?: 0
-        change(t, left.toMutableList().apply { add(i, Via(p.name, p.lat, p.lon, true, night = night)) })
+        change(t, left.toMutableList().apply { add(i, Via(p.name, p.lat, p.lon, true, kind = kind)) })
     }
 
     /** How far the planned start is from the phone, before setting off. A big gap usually means a wrong start. */
@@ -390,7 +413,65 @@ object TripEngine {
 
     private fun change(t: Trip, vias: List<Via>) =
         // A trip planned from somewhere else keeps its own starting point until the drive begins.
-        planTrip(t.dest, t.departEpoch, if (driving || kmNow > 0) null else t.route.pts.first(), vias, t.arriveBy)
+        swap(t, if (driving || kmNow > 0) here ?: t.route.pointAt(kmNow) else t.route.pts.first(), vias, "Changing the route")
+
+    /** Swapped out in tests, which have no network. */
+    internal var router: (List<LatLon>, Double) -> Route = Router::route
+
+    /** Gets a new route for the same trip and carries over what's still true of it. */
+    private fun swap(t: Trip, from: LatLon, vias: List<Via>, why: String, dir: Double = Double.NaN) {
+        val id = ++job
+        val unfinished = filling
+        rerouting = true
+        error = null
+        busy = why
+        changed()
+        roads.execute {
+            val r = runCatching {
+                val route = router(listOf(from) + vias.map { LatLon(it.lat, it.lon) } + LatLon(t.dest.lat, t.dest.lon), dir)
+                val share = Carry.limits(t.route, route)
+                // The same trip on the new road. Limits and stations stay unknown on the new part.
+                share to Trip(
+                    t.dest, t.departEpoch, route, Carry.pois(t.pois, route), Carry.towns(t.towns, t.route, route),
+                    Carry.wx(t.wx, t.route, route), t.wxAt, t.gaps, place(route, vias), t.arriveBy, place(route, t.skips),
+                )
+            }
+            sync(id) {
+                busy = null
+                rerouting = false
+                r.onSuccess { (_, n) ->
+                    trip = n
+                    kmNow = 0.0
+                    alerted.clear()
+                    lastFuelAlertKm = NEVER
+                    cue = null
+                    rerouteWait = 15
+                    replan()
+                    save()
+                }.onFailure {
+                    rerouteWait = (rerouteWait * 2).coerceAtMost(120)
+                    if (!driving) error = "Couldn't change the route: ${it.message}"
+                }
+            }
+            val route = r.getOrNull()?.let { (share, n) -> if (share < .85 || unfinished) n.route else null } ?: if (unfinished) t.route else null
+            if (route != null) io.execute { fill(id, route) }
+        }
+    }
+
+    /** Puts the driver's points on a new route, in order. */
+    private fun place(route: Route, vias: List<Via>): List<Via> {
+        var at = 0.0
+        return vias.map { v ->
+            at = route.firstPass(LatLon(v.lat, v.lon), at)
+            v.copy(km = at)
+        }
+    }
+
+    @JvmName("placeSkips")
+    private fun place(route: Route, skips: List<Skip>) = skips.mapNotNull { k ->
+        val at = route.snap(LatLon(k.lat, k.lon))
+        if (at.offKm < 10 && at.km > 0) k.copy(km = at.km) else null
+    }
 
     private fun byHand() {
         fuelSetAt = now()
@@ -437,8 +518,11 @@ object TripEngine {
     fun startDrive() {
         if (trip == null) return
         driving = true
+        held = false
+        cue = null
+        rerouteWait = 15
         // Setting off from the overnight stop: that night is done.
-        trip = trip?.let { t -> t.copy(vias = t.vias.map { if (it.night && it.km < kmNow + NIGHT_KM) it.copy(night = false) else it }) }
+        trip = trip?.let { t -> t.copy(vias = t.vias.map { if (it.night && it.km < kmNow + NIGHT_KM) it.copy(kind = StopKind.PASS) else it }) }
         sinceBreakSec = 0.0
         lastBreakAlert = NEVER
         gainedSec = 0.0
@@ -448,6 +532,8 @@ object TripEngine {
         replan()
         save()
         changed()
+        // A trip planned by an older build has no directions in it.
+        trip?.let { if (it.route.turns.isEmpty() && guide != Guide.OFF && busy == null && here != null) change(it, viasAhead(it.vias, kmNow, here!!)) }
     }
 
     fun endDrive() {
@@ -461,6 +547,8 @@ object TripEngine {
         trip = null
         plan = null
         busy = null
+        rerouting = false
+        filling = false
         error = null
         driving = false
         pace = null
@@ -539,13 +627,16 @@ object TripEngine {
             val d = s.km - kmNow
             if (d in 0.0..5.0) burn(r, d, kmh, dt)
             kmNow = s.km
-            offSince = 0
-        } else if (s.offKm > 0.8 && kmh > 30) {
+        }
+        // Giving directions needs a new route within seconds; just tracking can wait and see.
+        val far = if (guiding) maxOf(.06, loc.accuracy * 2 / 1000.0) else .8
+        if (s.offKm <= far) offSince = 0 else if (kmh > (if (guiding) 12 else 30)) {
             if (offSince == 0L) offSince = now()
-            if (now() - offSince > 45 && now() - lastReroute > 180 && busy == null) {
+            if (now() - offSince >= (if (guiding) 7 else 45) && now() - lastReroute > (if (guiding) rerouteWait else 180) && !rerouting) {
                 lastReroute = now()
                 offSince = 0
-                planTrip(t.dest, vias = viasAhead(t.vias, kmNow, p), arriveBy = t.arriveBy)
+                swap(t, p, viasAhead(t.vias, kmNow, p), "Finding a new route", if (loc.hasBearing() && kmh > 15) loc.bearing.toDouble() else Double.NaN)
+                if (guide == Guide.VOICE && !held) onSay?.invoke("Finding a new route")
                 return
             }
         }
@@ -563,11 +654,11 @@ object TripEngine {
                 if (bed != null && stoppedSec >= 5400) {
                     // Counted from when the truck parked, so the morning doesn't slip as the evening goes on.
                     val go = Planner.plan(
-                        r, t.pois, t.towns, kmNow, now() - stoppedSec.toLong(), fuelL, 0.0, settings, nights(t), t.arriveBy, t.skips,
+                        r, t.pois, t.towns, kmNow, now() - stoppedSec.toLong(), fuelL, 0.0, settings, own(t), t.arriveBy, t.skips,
                     ).stops.firstOrNull { it.night }?.let { it.eta + it.minutes * 60L } ?: 0
                     trip = t.copy(
                         departEpoch = maxOf(go, now()),
-                        vias = t.vias.map { if (it === bed) it.copy(night = false) else it },
+                        vias = t.vias.map { if (it === bed) it.copy(kind = StopKind.PASS) else it },
                     )
                     stoppedSec = 0.0
                     replan()
@@ -580,7 +671,10 @@ object TripEngine {
             }
         }
 
-        if (r.totalKm - kmNow < 0.5 && s.offKm < 0.5) {
+        cues(kmh)
+        // With directions on, see the driver to the door; otherwise the last stretch is theirs.
+        val left = r.totalKm - kmNow
+        if (s.offKm < 0.5 && (left < .05 || (left < .5 && (!guiding || kmh < 4)))) {
             endDrive()
             return
         }
@@ -622,10 +716,89 @@ object TripEngine {
         }
     }
 
-    /** Nights still to come. Parking a little past the exact spot still counts as being there. */
-    private fun nights(t: Trip) = t.vias.filter { it.night }.map {
-        val km = if (it.km <= kmNow && kmNow - it.km < NIGHT_KM) kmNow + 0.05 else it.km
-        Night(km, it.name, it.lat, it.lon, t.offsetAt(it.km))
+    // ---- turn-by-turn ----
+
+    var guide = Guide.VOICE; private set
+    /** Quiet for this drive because another app is giving directions. */
+    var held = false; private set
+    val guiding get() = driving && guide != Guide.OFF && !held && (trip?.route?.turns?.isNotEmpty() ?: false)
+    var onSay: ((String) -> Unit)? = null
+    private var cue: Turn? = null
+    private var cueStage = 0
+    private var rerouteWait = 15L
+
+    fun setGuide(g: Guide) {
+        guide = g
+        held = false
+        save()
+        changed()
+    }
+
+    /** Another app took over the directions. They come back with the next drive, or by turning them on. */
+    fun holdGuide() {
+        held = true
+        changed()
+    }
+
+    /** Turns and the driver's own stops, from here on. */
+    fun turnsAhead(): List<Turn> {
+        val t = trip ?: return emptyList()
+        val own = t.vias.filter { it.stop && it.km > kmNow + .015 && it.km < t.route.totalKm - .05 }
+            .map { Turn(it.km, Move.STOP, "Arrive at ${it.name}", "", "You're at ${it.name}") }
+        return (t.route.turns.filter { it.km > kmNow + .015 } + own).sortedBy { it.km }
+    }
+
+    fun nextTurn() = turnsAhead().firstOrNull()
+
+    /** Seconds of driving to a spot ahead: the road's usual pace far off, the truck's own close by. */
+    fun secTo(km: Double): Double {
+        val r = trip?.route ?: return 0.0
+        val d = (km - kmNow).coerceAtLeast(0.0)
+        val usual = r.secAt(km) - r.secAt(kmNow)
+        if (speed.isNaN() || speed < 25) return usual
+        val own = d / speed * 3600
+        val w = (1 - d / 10).coerceIn(0.0, 1.0)
+        return usual * (1 - w) + own * w
+    }
+
+    /** Like [secTo], with the planned stops on the way there. */
+    fun untilTurn(km: Double) = secTo(km) + (plan?.stops?.filter { it.km > kmNow + .1 && it.km < km }?.sumOf { it.minutes * 60 } ?: 0)
+
+    /** Close to a turn, or in town: show the road itself instead of the whole trip. */
+    fun closeUp(): Boolean {
+        if (!guiding) return false
+        val n = nextTurn() ?: return false
+        return n.km - kmNow < 3 || secTo(n.km) < 120
+    }
+
+    private fun cues(kmh: Double) {
+        if (!guiding) return
+        val n = nextTurn() ?: return
+        val d = n.km - kmNow
+        if (n != cue) {
+            val first = cue == null
+            cue = n
+            cueStage = 0
+            if (d > 3 && !first) speak("Continue for ${Turns.spoken(d)}")
+        }
+        val sec = secTo(n.km)
+        val stage = Turns.stage(d, sec, if (kmh.isNaN()) 0.0 else kmh)
+        // Two turns in a row: there's only time to say the second one once.
+        if (stage == 2 && cueStage == 0 && sec < 14) return
+        if (stage > cueStage) {
+            cueStage = stage
+            speak(Turns.words(n, stage, d))
+        }
+    }
+
+    private fun speak(s: String) {
+        if (guide == Guide.VOICE) onSay?.invoke(s)
+    }
+
+    /** The driver's own stops that take time. Parking a little past the exact spot still counts as being there. */
+    private fun own(t: Trip) = t.vias.filter { it.kind != StopKind.PASS }.map {
+        val km = if (it.night && it.km <= kmNow && kmNow - it.km < NIGHT_KM) kmNow + 0.05 else it.km
+        Own(km, it.name, it.lat, it.lon, t.offsetAt(it.km), it.kind, settings.minutes(it.kind))
     }
 
     /** Where today's driving ends: the next night, or the destination. */
@@ -653,7 +826,7 @@ object TripEngine {
                 else onAlert?.invoke(Alert(1, "Fuel in ${away.toInt().coerceAtLeast(1)} km", "$where. About ${fuelPct()?.toInt()}% left.$more", R.drawable.ic_fuel, at))
                 if (next.rest) lastBreakAlert = sinceBreakSec
             } else if (next.rest && !next.fuel && (next.real || next.town.isNotEmpty()) && away <= 20 && sinceBreakSec - lastBreakAlert > 1800) {
-                onAlert?.invoke(Alert(2, "Break in ${away.toInt().coerceAtLeast(1)} km", "$where. ${hm(sinceBreakSec)} since the last one.", R.drawable.ic_cup, at))
+                onAlert?.invoke(Alert(2, "${next.own?.label ?: "Break"} in ${away.toInt().coerceAtLeast(1)} km", "$where. ${hm(sinceBreakSec)} since the last one.", R.drawable.ic_cup, at))
                 lastBreakAlert = sinceBreakSec
             }
         }
@@ -684,13 +857,14 @@ object TripEngine {
             .putString("live", JSONObject().put("driving", driving).put("km", kmNow)
                 .put("fuel", if (fuelL.isNaN()) -1.0 else fuelL).put("since", sinceBreakSec).put("at", now())
                 .put("gained", gainedSec).put("burned", burnedL)
-                .put("start", startPct).put("truckAt", truckAt).put("setAt", fuelSetAt).toString())
+                .put("guide", guide.name).put("start", startPct).put("truckAt", truckAt).put("setAt", fuelSetAt).toString())
             .apply()
         if (light) return
         prefs.edit()
             .putString("settings", JSONObject().put("tank", settings.tankL).put("per100", settings.per100)
                 .put("reserve", settings.reservePct).put("price", settings.price)
-                .put("every", settings.breakEveryMin).put("break", settings.breakMin).put("fuelMin", settings.fuelMin).toString())
+                .put("every", settings.breakEveryMin).put("break", settings.breakMin).put("fuelMin", settings.fuelMin)
+                .put("fast", settings.fastMin).put("meal", settings.mealMin).toString())
             .putString("recents", JSONArray(recents.map { placeJson(it) }).toString())
             .apply()
         val t = trip
@@ -710,7 +884,7 @@ object TripEngine {
         runCatching {
             val s = JSONObject(prefs.getString("settings", null) ?: return@runCatching)
             settings = Settings(s.getDouble("tank"), s.getDouble("per100"), s.getDouble("reserve"), s.getDouble("price"),
-                s.getInt("every"), s.getInt("break"), s.getInt("fuelMin"))
+                s.getInt("every"), s.getInt("break"), s.getInt("fuelMin"), s.optInt("fast", 20), s.optInt("meal", 60))
         }
         runCatching {
             val a = JSONArray(prefs.getString("recents", "[]"))
@@ -721,6 +895,7 @@ object TripEngine {
             val l = JSONObject(prefs.getString("live", null) ?: return@runCatching)
             l.getDouble("fuel").let { if (it >= 0) fuelL = it }
             startPct = l.optDouble("start", 100.0)
+            guide = Guide.entries.firstOrNull { it.name == l.optString("guide") } ?: Guide.VOICE
             truckAt = l.optLong("truckAt")
             fuelSetAt = l.optLong("setAt")
             // Pick a drive back up only if it was running recently.
@@ -757,6 +932,13 @@ object TripEngine {
         fuelSetAt = 0
         usedL = 0.0
         usedLog.clear()
+        busy = null
+        rerouting = false
+        filling = false
+        lastReroute = 0
+        guide = Guide.VOICE
+        held = false
+        cue = null
         replan()
         pace = t?.let { Pace.of(it.route, km, kmh, it.route.limitAt(km), fuel, s, dayEnd()) }
         changed()
@@ -774,6 +956,9 @@ object TripEngine {
         val today = Instant.ofEpochSecond(now()).atOffset(z).toLocalDate()
         return t.format(if (t.toLocalDate() == today) clock else dayClock).replace("a.m.", "AM").replace("p.m.", "PM").replace(". ", " ")
     }
+
+    /** Time to a turn: seconds in the last minute, then minutes. */
+    fun away(sec: Double) = if (sec < 55) "${(Math.round(sec / 5) * 5).coerceAtLeast(5)} sec" else hm(sec)
 
     fun hm(sec: Double): String {
         val m = Math.round(sec / 60).toInt()

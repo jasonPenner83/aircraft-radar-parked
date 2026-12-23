@@ -27,6 +27,7 @@ class TripSession : Session() {
     override fun onCreateScreen(intent: Intent): Screen {
         TripEngine.init(carContext)
         listenForFuel()
+        runCatching { lifecycle.addObserver(CarNav(carContext)) }
         return MapScreen(carContext)
     }
 

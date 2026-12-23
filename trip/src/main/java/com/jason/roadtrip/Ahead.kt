@@ -4,6 +4,7 @@ import com.jason.roadtrip.core.Itinerary
 import com.jason.roadtrip.core.LatLon
 import com.jason.roadtrip.core.Risk
 import com.jason.roadtrip.core.Stop
+import com.jason.roadtrip.core.StopKind
 import com.jason.roadtrip.core.Wx
 import com.jason.roadtrip.core.WxPoint
 
@@ -16,7 +17,46 @@ object Ahead {
         val title: String, val detail: String, val wx: Wx?, val nav: LatLon?,
         /** The planned fuel or break stop behind this line, which can be skipped. */
         val stop: Stop? = null,
+        /** Set on the driver's own stops. */
+        val own: StopKind? = null,
     )
+
+    /** A town coming up, and when you'd be there. */
+    class Spot(val km: Double, val name: String, val time: String, val detail: String)
+
+    /** Towns ahead to pick a meal, break or bed in: the bigger ones, spread out along the way. */
+    fun spots(e: TripEngine, kind: StopKind, max: Int): List<Spot> {
+        val t = e.trip ?: return emptyList()
+        val p = e.plan ?: return emptyList()
+        val apart = if (kind == StopKind.NIGHT) 50 else 20
+        val ahead = t.towns.filter { it.km > e.kmNow + 3 && it.km < t.route.totalKm - 3 && it.offKm < 5 && it.rank <= 2 }
+        val out = ArrayList<Pair<Double, String>>()
+        for (rank in 0..2) for (x in ahead.filter { it.rank == rank }) {
+            // On the move, sooner matters more than bigger.
+            if (e.driving && kind != StopKind.NIGHT && x.km > e.kmNow + 350) continue
+            if (out.size < max && out.none { Math.abs(it.first - x.km) < apart }) out += x.km to x.name
+        }
+        if (out.isEmpty()) {
+            var km = e.kmNow + 50
+            while (km < t.route.totalKm - 10 && out.size < max) {
+                out += km to "km ${(km - e.kmNow).toInt()}"
+                km += 50
+            }
+        }
+        return out.sortedBy { it.first }.map { (km, name) ->
+            val time = e.time(p.etaAt(km), t.offsetAt(km))
+            Spot(km, name, time, "Around $time, in ${(km - e.kmNow).toInt()} km")
+        }
+    }
+
+    /** A message about when you'll be there, for the driver to send. */
+    fun shareText(e: TripEngine): String? {
+        val t = e.trip ?: return null
+        val p = e.plan ?: return null
+        val at = e.time(p.arrival, t.offsetAt(t.route.totalKm))
+        return if (e.driving) "On my way to ${t.dest.name}, ${(t.route.totalKm - e.kmNow).toInt()} km to go. I should be there around $at."
+        else "I'm driving to ${t.dest.name} and should be there around $at."
+    }
 
     /** "40 min to spare", "12 min late", or null when there's no set time. */
     fun spareText(p: Itinerary): String? = p.spare?.let {
@@ -46,7 +86,13 @@ object Ahead {
                 val am = t.wxNear(s.km)?.at(go)
                 out += Item(Kind.NIGHT, s.km, time, name, "$time  Sleep in $name",
                     "In ${(s.km - e.kmNow).toInt()} km, ${s.arrivePct}% fuel left. Leave ${e.time(go, off(s.km))}" +
-                        (if (am != null) ", ${wxText(am)}" else ""), t.wxNear(s.km)?.at(s.eta), LatLon(s.lat, s.lon))
+                        (if (am != null) ", ${wxText(am)}" else ""), t.wxNear(s.km)?.at(s.eta), LatLon(s.lat, s.lon), own = StopKind.NIGHT)
+                continue
+            }
+            if (s.own != null) {
+                out += Item(Kind.STOP, s.km, time, name, "$time  $name",
+                    "${s.own.label}, in ${(s.km - e.kmNow).toInt()} km, ${s.minutes} min stop, ${s.arrivePct}% fuel left",
+                    t.wxNear(s.km)?.at(s.eta), LatLon(s.lat, s.lon), own = s.own)
                 continue
             }
             val bits = ArrayList<String>()
@@ -58,11 +104,13 @@ object Ahead {
                 "${s.kind}, ${bits.joinToString(", ")}", t.wxNear(s.km)?.at(s.eta), LatLon(s.lat, s.lon), s)
         }
         for (v in t.vias) {
-            if (!v.stop || v.night || v.km < e.kmNow) continue
+            if (!v.stop || v.kind != StopKind.PASS || v.km < e.kmNow) continue
+            // The route goes right up to a planned stop: one line is enough.
+            if (p.stops.any { it.lat == v.lat && it.lon == v.lon }) continue
             val eta = p.etaAt(v.km)
             val time = e.time(eta, off(v.km))
             out += Item(Kind.STOP, v.km, time, v.name, "$time  ${v.name}", "Your stop, in ${(v.km - e.kmNow).toInt()} km",
-                t.wxNear(v.km)?.at(eta), LatLon(v.lat, v.lon))
+                t.wxNear(v.km)?.at(eta), LatLon(v.lat, v.lon), own = StopKind.PASS)
         }
         for ((i, w) in t.wx.withIndex()) {
             if (w.km < e.kmNow || i == t.wx.size - 1) continue

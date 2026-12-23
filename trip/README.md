@@ -1,7 +1,7 @@
 # Road Trip
 
-A road trip companion for the truck's screen. It runs beside Google Maps: Google Maps gives the
-turn-by-turn, Road Trip shows the whole drive and speaks up when something matters.
+A road trip companion for the truck's screen. It shows the whole drive, gives turn-by-turn
+directions, and speaks up when something matters. It can also run beside Google Maps.
 
 It's a Car App Library app in the navigation category, so unlike the parked apps it works while driving.
 
@@ -9,6 +9,12 @@ It's a Car App Library app in the navigation category, so unlike the parked apps
   (freezing rain, heavy or blowing snow, near-zero visibility, dangerous wind).
 - **Timeline** along the bottom with the time, sky and temperature for each part of the drive at the
   hour you'll be there. The cloud button swaps to the weather there right now.
+- **Turn-by-turn**: the next turn with its distance, how long until you get there and at what time, with
+  planned stops counted in. Spoken with the phone's own voice, on screen only, or off. Close to a turn the
+  timeline makes room for a close-up map. Leaving the route gets a new one in about ten seconds.
+- **Your own stops**: break, fast food, restaurant, overnight, or just pass through. Each has its own
+  length (Settings) that counts in every later time, and a stop of ten minutes or more restarts the break clock.
+  **Add a stop** lists towns ahead with the time you'd be there, then what's mapped around the one you pick.
 - **Arrival**: time in the destination's own time zone, conditions then, and the 12 hours after.
 - **Stops**: fuel planned from tank size, fuel use and what's in the tank, always above a reserve;
   breaks on a set interval, combined with fuel when they fall close together.
@@ -25,15 +31,18 @@ It's a Car App Library app in the navigation category, so unlike the parked apps
    Directions work too: share them from Google Maps and their stops and dragged points come along. The
    road between those points is worked out again here, so drag the route where you care which way it goes.
    Google doesn't document that link format.
-   Or use **Add a stop**; tap a stop of yours to sleep there, navigate to it or remove it.
-   Tap a planned fuel or break stop to skip it.
+   Tap a stop of yours to change what it's for or remove it. Tap a planned fuel or break stop to skip it, to
+   be guided right up to it, or to swap a break for food nearby.
 2. Check **Fuel** and **Leave**, and set the truck's numbers once under **Settings**.
-3. Tap **Start drive**, then **Open in Google Maps** to get turn-by-turn with the same stops.
+3. Tap **Start drive**. Prefer Google Maps' directions? Tap **Open in Google Maps** to send it the same stops;
+   Road Trip's own directions go quiet so two voices don't talk over each other. Tap **Directions** to bring them back.
+   **Share my ETA** opens the share sheet with your arrival time.
 4. Tap the fuel button on the car screen (or **Filled up** on the phone) after filling.
 
 Parked for an hour and a half at an overnight stop, the drive pauses itself. Tap **Start drive** in the morning.
 
-On the car screen, **Ahead** lists what's coming; tap a planned stop to skip it or open it in Google Maps.
+On the car screen, **Ahead** lists what's coming; tap a planned stop to skip it or be guided to it.
+The search button adds a stop; the speaker button mutes the directions.
 
 ## How the numbers work
 
@@ -47,6 +56,10 @@ On the car screen, **Ahead** lists what's coming; tap a planned stop to skip it 
 - For a trip more than 12 hours away the plan assumes a full tank at the start, whatever is in it today.
 - A skipped break counts as taken, so the next one is timed from there.
 - A stop of ten minutes counts as a break.
+
+- Directions come from the same open map as the route. They have no lanes, and a recent road change may be missing; signs win.
+- A new route after a wrong turn keeps the weather, stations and limits that still apply, so it only needs one request.
+  It needs a signal. Without one the old route stays up and it tries again, a little less often each time.
 
 ## Fuel level from Home Assistant
 

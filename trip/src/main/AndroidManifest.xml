@@ -17,6 +17,10 @@
 
     <queries>
         <package android:name="com.google.android.apps.maps" />
+        <!-- The phone's voice, for spoken directions. -->
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
     </queries>
 
     <application

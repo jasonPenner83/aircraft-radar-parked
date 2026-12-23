@@ -3,6 +3,7 @@ package com.jason.roadtrip
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import com.jason.roadtrip.car.MapScreen
+import com.jason.roadtrip.core.StopKind
 import com.jason.roadtrip.core.LatLon
 import com.jason.roadtrip.core.Planner
 import com.jason.roadtrip.core.Settings
@@ -39,6 +40,9 @@ class LiveTest {
         var t0 = System.currentTimeMillis()
         fun lap(s: String) { println("LIVE $s ${System.currentTimeMillis() - t0} ms"); t0 = System.currentTimeMillis() }
         val r = Router.route(listOf(wpg, LatLon(bed.lat, bed.lon), LatLon(dest.lat, dest.lon))); lap("route ${r.totalKm.toInt()} km ${TripEngine.hm(r.totalSec)} ${r.pts.size} pts")
+        println("LIVE ${r.turns.size} turns"); r.turns.take(12).forEach { println("LIVE turn ${it.km} ${it.move} | ${it.text} | ${it.say}") }
+        for (k in listOf(StopKind.FAST_FOOD, StopKind.RESTAURANT, StopKind.NIGHT, StopKind.BREAK))
+            println("LIVE near Regina $k " + Search.near(r, listOf(r.snap(LatLon(50.45, -104.61)).km), k).map { "${it.place.name} ${it.offText()}" })
         org.robolectric.shadows.ShadowLog.stream = System.out
         val mid = r.snap(LatLon(bed.lat, bed.lon))
         assertTrue("missed ${bed.name}", mid.offKm < .5)
@@ -60,7 +64,7 @@ class LiveTest {
         val off = t.offsetAt(0.0)
         val offEnd = t.offsetAt(r.totalKm)
         val day = Math.floorDiv(now + off, 86400L) * 86400 + 6 * 86400L
-        val via = Via(bed.name, bed.lat, bed.lon, true, mid.km, night = true)
+        val via = Via(bed.name, bed.lat, bed.lon, true, mid.km, kind = StopKind.NIGHT)
         for (h in listOf(7, 9, 12)) {
             val go = day - off + h * 3600
             val by = day + 86400 - offEnd + 15 * 3600
@@ -76,6 +80,7 @@ class LiveTest {
             TripEngine.setForTest(t, Settings(), 70.0, km, true, r.pointAt(km), kmh)
             draw(name)
         }
+        assertTrue(r.turns.size > 5)
         assertTrue(f.pois.any { it.fuel })
         assertTrue(n > r.pts.size / 3)
         assertTrue(wx.all { it.at(now) != null })

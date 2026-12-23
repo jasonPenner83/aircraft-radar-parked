@@ -12,8 +12,12 @@ import androidx.lifecycle.Lifecycle
 import com.jason.roadtrip.car.AheadScreen
 import com.jason.roadtrip.car.FindScreen
 import com.jason.roadtrip.car.MapScreen
+import com.jason.roadtrip.car.MenuScreen
+import com.jason.roadtrip.car.SpotScreen
 import com.jason.roadtrip.car.StopScreen
+import com.jason.roadtrip.core.StopKind
 import com.jason.roadtrip.core.LatLon
+import com.jason.roadtrip.core.Route
 import com.jason.roadtrip.core.Settings
 import com.jason.roadtrip.render.CarLayout
 import com.jason.roadtrip.render.TileStore
@@ -58,6 +62,9 @@ class CarScreenTest {
         put(60.0, 108.0); shot("steady")
         put(5.0, 119.0, 87.0); shot("stop")
         put(60.0, 118.0); shot("wide", 1280, 720)
+        put(120.0, 104.0); shot("guide-far")
+        put(1.7, 52.0); shot("guide-turn")
+        put(300.0, 104.0); TripEngine.holdGuide(); shot("held")
         TripEngine.setForTest(null, Settings(), 87.0, 0.0, false, LatLon(49.9, -97.1), Double.NaN); shot("empty")
     }
 
@@ -77,18 +84,112 @@ class CarScreenTest {
         TripEngine.setForTest(t, Settings(), 87.0, 0.0, false, t.route.pointAt(0.0), Double.NaN)
         snap("phone")
         val v = t.route.pointAt(290.0)
-        TripEngine.setForTest(Trip(t.dest, t.departEpoch, t.route, t.pois, t.towns, t.wx, t.wxAt, vias = listOf(Via("Virden", v.lat, v.lon, true, 290.0, night = true)),
+        TripEngine.setForTest(Trip(t.dest, t.departEpoch, t.route, t.pois, t.towns, t.wx, t.wxAt, vias = listOf(Via("Virden", v.lat, v.lon, true, 290.0, kind = StopKind.NIGHT)),
             arriveBy = now + 26 * 3600), Settings(), 87.0, 0.0, false, t.route.pointAt(0.0), Double.NaN)
         snap("phone-night")
         shot("night")
+        TripEngine.setForTest(ownStops(t), Settings(), 70.0, 61.2, true, t.route.pointAt(61.2), 104.0)
+        snap("phone-drive"); shot("own")
+        TripEngine.setForTest(ownStops(t), Settings(), 70.0, 0.0, false, t.route.pointAt(0.0), Double.NaN)
+        snap("phone-own")
         TripEngine.setForTest(null, Settings(), 87.0, 0.0, false, null, Double.NaN)
         snap("phone-empty")
+    }
+
+    private fun ownStops(t: Trip): Trip {
+        fun via(name: String, km: Double, k: StopKind) = t.route.pointAt(km).let { Via(name, it.lat, it.lon, true, km, k) }
+        return t.copy(vias = listOf(via("Tim Hortons", 80.0, StopKind.FAST_FOOD), via("Brandon Grill", 207.0, StopKind.RESTAURANT), via("Moosomin", 340.0, StopKind.BREAK)))
+    }
+
+    private var tick = 0
+    private fun fix(p: LatLon, kmh: Double, base: Long, bearing: Float? = null) {
+        tick++
+        TripEngine.wallClock = { base + tick }
+        TripEngine.onFix(Location("gps").apply {
+            latitude = p.lat; longitude = p.lon; speed = (kmh / 3.6).toFloat(); accuracy = 5f
+            if (bearing != null) this.bearing = bearing
+            elapsedRealtimeNanos = 20_000_000_000_000_000L + tick * 1_000_000_000L
+        })
+    }
+
+    @Test fun turnsAreSpokenOnceInOrder() {
+        val base = now
+        val t = Fake.trip(base)
+        TripEngine.setForTest(t, Settings(), 80.0, 58.0, true, t.route.pointAt(58.0), 100.0)
+        val said = ArrayList<String>()
+        TripEngine.onSay = { said += it; println("  @${TripEngine.kmNow} $it") }
+        var km = 58.0
+        while (km < 63.5) { km += .0278; fix(t.route.pointAt(km), 100.0, base) }
+        assertEquals(1, said.count { it.startsWith("In 2 kilometres, take the exit") })
+        assertEquals(1, said.count { it == "Take the exit on the right toward Brandon" })
+        assertEquals("Merge onto Trans-Canada Highway", said[said.size - 2])
+        assertEquals("Continue for 338 kilometres", said.last())
+        assertEquals("$said", 5, said.size)
+        // Google Maps taking over makes it quiet until it's asked for again.
+        TripEngine.holdGuide()
+        assertFalse(TripEngine.guiding)
+        TripEngine.setGuide(Guide.VOICE)
+        assertTrue(TripEngine.guiding)
+        TripEngine.onSay = null
+        TripEngine.wallClock = { System.currentTimeMillis() / 1000 }
+        TripEngine.endDrive()
+    }
+
+    @Test fun aWrongTurnGetsANewRouteFast() {
+        val base = now
+        val t = ownStops(Fake.trip(base))
+        val r = t.route
+        TripEngine.setForTest(t, Settings(), 80.0, 60.0, true, r.pointAt(60.0), 100.0)
+        val asked = ArrayList<List<LatLon>>()
+        val old = TripEngine.router
+        TripEngine.router = { pts, _ ->
+            asked += pts
+            Route.build(listOf(pts.first()) + r.pts.filter { r.cumKm[r.pts.indexOf(it)] > 66 }, emptyList()).also { it.turns = r.turns.takeLast(1) }
+        }
+        var i = 0
+        while (asked.isEmpty() && i < 40) {
+            i++
+            fix(r.pointAt(60.0).let { LatLon(it.lat + i * .00025, it.lon) }, 100.0, base)
+            Thread.sleep(15)
+        }
+        assertTrue("took $i s", i in 7..14)
+        for (k in 0..100) { org.robolectric.shadows.ShadowLooper.idleMainLooper(); if (TripEngine.trip!!.route !== r) break; Thread.sleep(20) }
+        val n = TripEngine.trip!!
+        TripEngine.router = old
+        assertTrue(n.route !== r)
+        assertEquals("three stops and the end", 5, asked.single().size)
+        assertEquals(listOf(StopKind.FAST_FOOD, StopKind.RESTAURANT, StopKind.BREAK), n.vias.map { it.kind })
+        assertTrue("stations carried over", n.pois.size == 5)
+        assertEquals(t.wx.size, n.wx.size, 2)
+        assertEquals(110.0, n.route.limitAt(200.0), 1.0)
+        TripEngine.wallClock = { System.currentTimeMillis() / 1000 }
+        TripEngine.endDrive()
+    }
+
+    private fun assertEquals(a: Int, b: Int, slack: Int) = assertTrue("$a vs $b", Math.abs(a - b) <= slack)
+
+    @Test fun theDashGetsTheNextTurn() {
+        put(60.0, 104.0)
+        val d = com.jason.roadtrip.car.CarNav.trip()!!
+        assertEquals("Take the exit on the right onto Trans-Canada Highway toward Brandon", d.steps.single().cue.toString())
+        val s = d.stepTravelEstimates.single()
+        assertEquals(2.0, s.remainingDistance!!.displayDistance, .01)
+        assertTrue(s.remainingTimeSeconds in 60..80)
+        assertEquals("Regina", d.destinations.single().name.toString())
+        // Every kind of turn has to be one the library accepts.
+        for (m in com.jason.roadtrip.core.Move.entries) {
+            val t = Fake.trip(now)
+            t.route.turns = listOf(com.jason.roadtrip.core.Turn(70.0, m, "x", "", "x"))
+            TripEngine.setForTest(t, Settings(), 70.0, 60.0, true, t.route.pointAt(60.0), 100.0)
+            com.jason.roadtrip.car.CarNav.trip()!!
+        }
     }
 
     @Test fun templatesAreAcceptedByTheLibrary() {
         put(60.0, 118.0)
         val c = TestCarContext.createCarContext(app)
-        for (make in listOf({ MapScreen(c) }, { AheadScreen(c) }, { FindScreen(c) })) {
+        for (make in listOf({ MapScreen(c) }, { AheadScreen(c) }, { FindScreen(c) }, { MenuScreen(c) },
+            { SpotScreen(c, StopKind.RESTAURANT) }, { SpotScreen(c, StopKind.NIGHT) })) {
             val s = ScreenController(make()).moveToState(Lifecycle.State.STARTED)
             s.screen.onGetTemplate()
         }
@@ -198,7 +299,7 @@ class CarScreenTest {
         val c = TestCarContext.createCarContext(app)
         val item = Ahead.all(TripEngine).first { it.stop === first }
         val rows = (StopScreen(c, item).onGetTemplate() as ListTemplate).singleList!!.items
-        assertEquals(2, rows.size)
+        assertEquals(3, rows.size)
         TripEngine.skip(first)
         val alerts = ArrayList<String>()
         TripEngine.onAlert = { alerts += it.title }
@@ -231,7 +332,7 @@ class CarScreenTest {
         val r = f.route
         val at = r.pointAt(290.0)
         val hotel = r.pointAt(291.0) // parked a little past the spot
-        val t = Trip(f.dest, f.departEpoch, r, f.pois, f.towns, f.wx, f.wxAt, vias = listOf(Via("Virden", at.lat, at.lon, true, 290.0, night = true)))
+        val t = Trip(f.dest, f.departEpoch, r, f.pois, f.towns, f.wx, f.wxAt, vias = listOf(Via("Virden", at.lat, at.lon, true, 290.0, kind = StopKind.NIGHT)))
         TripEngine.setForTest(t, Settings(), 60.0, 288.0, true, r.pointAt(288.0), 60.0)
         val go = TripEngine.plan!!.stops.single { it.night }.let { it.eta + it.minutes * 60L }
         var i = 0

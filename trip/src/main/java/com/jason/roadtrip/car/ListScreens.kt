@@ -6,6 +6,7 @@ import androidx.car.app.CarContext
 import androidx.car.app.CarToast
 import androidx.car.app.Screen
 import androidx.car.app.model.Action
+import androidx.car.app.model.ActionStrip
 import androidx.car.app.model.ItemList
 import androidx.car.app.model.ListTemplate
 import androidx.car.app.model.Row
@@ -16,6 +17,7 @@ import com.jason.roadtrip.DriveService
 import com.jason.roadtrip.R
 import com.jason.roadtrip.TripEngine
 import com.jason.roadtrip.core.LatLon
+import com.jason.roadtrip.core.StopKind
 import com.jason.roadtrip.net.Place
 import com.jason.roadtrip.net.Search
 import java.util.concurrent.Executors
@@ -31,8 +33,7 @@ class AheadScreen(ctx: CarContext) : Screen(ctx) {
                 icon(when (i.kind) {
                     Ahead.Kind.FUEL -> R.drawable.ic_fuel
                     Ahead.Kind.BREAK -> R.drawable.ic_cup
-                    Ahead.Kind.STOP -> R.drawable.ic_pin
-                    Ahead.Kind.NIGHT -> R.drawable.ic_bed
+                    Ahead.Kind.STOP, Ahead.Kind.NIGHT -> kindIcon(i.own ?: StopKind.PASS)
                     Ahead.Kind.ARRIVE -> R.drawable.ic_flag
                     else -> R.drawable.ic_cloud
                 }), Row.IMAGE_TYPE_ICON)
@@ -41,12 +42,90 @@ class AheadScreen(ctx: CarContext) : Screen(ctx) {
             list.addItem(row.build())
         }
         return ListTemplate.Builder().setTitle("Ahead").setHeaderAction(Action.BACK)
+            .setActionStrip(ActionStrip.Builder().addAction(Action.Builder().setIcon(icon(R.drawable.ic_cloud))
+                .setOnClickListener { toggleWeather(carContext) }.build()).build())
             .setSingleList(list.build()).build()
     }
+}
 
+internal fun toggleWeather(c: CarContext) {
+    TripEngine.toggleWx()
+    CarToast.makeText(c, if (TripEngine.wxNow) "Map shows the weather right now" else "Map shows the weather when you get there", CarToast.LENGTH_SHORT).show()
+}
+
+internal fun kindIcon(k: StopKind) = when (k) {
+    StopKind.PASS -> R.drawable.ic_pin
+    StopKind.BREAK -> R.drawable.ic_cup
+    StopKind.FAST_FOOD -> R.drawable.ic_burger
+    StopKind.RESTAURANT -> R.drawable.ic_meal
+    StopKind.NIGHT -> R.drawable.ic_bed
+}
+
+/** Add a stop on the way, or go somewhere else. */
+class MenuScreen(ctx: CarContext) : Screen(ctx) {
+    override fun onGetTemplate(): Template {
+        val list = ItemList.Builder()
+        for (k in listOf(StopKind.FAST_FOOD, StopKind.RESTAURANT, StopKind.BREAK, StopKind.NIGHT)) {
+            list.addItem(Row.Builder().setTitle(if (k == StopKind.BREAK) "Break stop" else if (k == StopKind.NIGHT) "Place to sleep" else k.label)
+                .setImage(icon(kindIcon(k)), Row.IMAGE_TYPE_ICON).setBrowsable(true)
+                .setOnClickListener { screenManager.push(SpotScreen(carContext, k)) }.build())
+        }
+        list.addItem(Row.Builder().setTitle("New destination").setImage(icon(R.drawable.ic_search), Row.IMAGE_TYPE_ICON).setBrowsable(true)
+            .setOnClickListener { screenManager.push(FindScreen(carContext)) }.build())
+        return ListTemplate.Builder().setTitle("Add a stop").setHeaderAction(Action.BACK).setSingleList(list.build()).build()
+    }
+}
+
+/** Towns coming up, with the time you'd be there. */
+class SpotScreen(ctx: CarContext, private val kind: StopKind) : Screen(ctx) {
+    override fun onGetTemplate(): Template {
+        val list = ItemList.Builder().setNoItemsMessage("No towns ahead")
+        for (s in Ahead.spots(TripEngine, kind, 6)) {
+            list.addItem(Row.Builder().setTitle(s.name).addText(s.detail).setBrowsable(true)
+                .setOnClickListener { screenManager.push(NearScreen(carContext, kind, s)) }.build())
+        }
+        return ListTemplate.Builder().setTitle("${kind.label}: where?").setHeaderAction(Action.BACK).setSingleList(list.build()).build()
+    }
+}
+
+/** Places of one kind near a town. Tapping one adds it to the trip. */
+class NearScreen(ctx: CarContext, private val kind: StopKind, private val spot: Ahead.Spot) : Screen(ctx) {
+    private val main = Handler(Looper.getMainLooper())
+    private var found: List<Search.Near>? = null
+    private var note = "Nothing mapped here"
+
+    init {
+        TripEngine.trip?.route?.let { r ->
+            Thread {
+                val l = runCatching { Search.near(r, listOf(spot.km), kind) }
+                main.post {
+                    if (l.isFailure) note = "Search isn't answering. Check the signal."
+                    found = l.getOrDefault(emptyList())
+                    invalidate()
+                }
+            }.start()
+        }
+    }
+
+    override fun onGetTemplate(): Template {
+        val t = ListTemplate.Builder().setTitle(spot.name).setHeaderAction(Action.BACK)
+        val l = found ?: return t.setLoading(true).build()
+        val list = ItemList.Builder().setNoItemsMessage(note)
+        for (n in l.take(6)) {
+            list.addItem(Row.Builder().setTitle(n.place.name).addText(n.offText())
+                .setImage(icon(kindIcon(kind)), Row.IMAGE_TYPE_ICON).setOnClickListener {
+                    TripEngine.addStop(n.place, kind)
+                    CarToast.makeText(carContext, "Added ${n.place.name}", CarToast.LENGTH_SHORT).show()
+                    screenManager.popToRoot()
+                }.build())
+        }
+        return t.setSingleList(list.build()).build()
+    }
 }
 
 private fun navigate(c: CarContext, p: LatLon, name: String) {
+    // Google Maps gives the directions from here.
+    TripEngine.holdGuide()
     runCatching { c.startCarApp(DriveService.navIntent(p, name)) }.onFailure {
         CarToast.makeText(c, "Couldn't open navigation", CarToast.LENGTH_SHORT).show()
     }
@@ -57,7 +136,13 @@ class StopScreen(ctx: CarContext, private val i: Ahead.Item) : Screen(ctx) {
     override fun onGetTemplate(): Template {
         val list = ItemList.Builder()
         val s = i.stop
-        if (i.nav != null && s?.real == true) list.addItem(Row.Builder().setTitle("Navigate there")
+        if (s?.real == true) list.addItem(Row.Builder().setTitle("Guide me there").addText("Directions in this app")
+            .setImage(icon(R.drawable.ic_route), Row.IMAGE_TYPE_ICON)
+            .setOnClickListener {
+                TripEngine.guideTo(s)
+                screenManager.popToRoot()
+            }.build())
+        if (i.nav != null && s?.real == true) list.addItem(Row.Builder().setTitle("Navigate there in Google Maps")
             .setImage(icon(R.drawable.ic_nav), Row.IMAGE_TYPE_ICON)
             .setOnClickListener { navigate(carContext, i.nav, i.name) }.build())
         if (s != null) list.addItem(Row.Builder().setTitle("Skip this stop").addText(Ahead.skipText(s))

@@ -14,6 +14,10 @@ import com.jason.roadtrip.core.Itinerary
 import com.jason.roadtrip.core.LatLon
 import com.jason.roadtrip.core.Pace
 import com.jason.roadtrip.core.Risk
+import com.jason.roadtrip.core.Stop
+import com.jason.roadtrip.core.StopKind
+import com.jason.roadtrip.core.Turn
+import com.jason.roadtrip.core.Turns
 import com.jason.roadtrip.core.Wx
 import com.jason.roadtrip.core.WxPoint
 import kotlin.math.PI
@@ -140,7 +144,7 @@ class TripRenderer(private val tiles: TileStore) {
             line(c, t, from, t.route.totalKm, w, h, size, 0xFF08111A.toInt(), 8.5f)
             for ((a, b, risk) in bands(e)) line(c, t, a, b, w, h, size, Ink.risk(risk), 5f)
             for (v in t.vias) {
-                if (!v.stop || v.night || v.km < from) continue
+                if (!v.stop || v.kind != StopKind.PASS || v.km < from) continue
                 val x = sx(v.lon, size, w)
                 val y = sy(v.lat, size, h)
                 disc(c, x, y, 11f, Ink.PANEL, Ink.TEXT)
@@ -150,7 +154,11 @@ class TripRenderer(private val tiles: TileStore) {
                 val x = sx(s.lon, size, w)
                 val y = sy(s.lat, size, h)
                 disc(c, x, y, 11f, Ink.PANEL, Ink.TEXT)
-                if (s.night) Icons.bed(c, x, y, 14 * dp, Ink.TEXT) else if (s.fuel) Icons.pump(c, x, y, 13 * dp, Ink.TEXT, Ink.PANEL) else Icons.cup(c, x, y, 13 * dp, Ink.TEXT)
+                stopIcon(c, s, x, y, 13 * dp)
+            }
+            if (e.guiding) e.nextTurn()?.let { n ->
+                val q = t.route.pointAt(n.km)
+                disc(c, sx(q.lon, size, w), sy(q.lat, size, h), 5f, 0xFFFFFFFF.toInt(), Ink.BG)
             }
             val x = sx(t.dest.lon, size, w)
             val y = sy(t.dest.lat, size, h)
@@ -174,6 +182,12 @@ class TripRenderer(private val tiles: TileStore) {
             c.drawPath(path, p)
             c.restore()
         }
+    }
+
+    private fun stopIcon(c: Canvas, s: Stop, x: Float, y: Float, size: Float) {
+        val own = s.own
+        if (own != null) Icons.own(c, own, x, y, size, Ink.TEXT, Ink.PANEL)
+        else if (s.fuel) Icons.pump(c, x, y, size, Ink.TEXT, Ink.PANEL) else Icons.cup(c, x, y, size, Ink.TEXT)
     }
 
     private fun disc(c: Canvas, x: Float, y: Float, rad: Float, fill: Int, ring: Int) {
@@ -233,14 +247,14 @@ class TripRenderer(private val tiles: TileStore) {
             c.drawLine(x(a), y, x(b), y, p)
         }
         for (v in t.vias) {
-            if (!v.stop || v.night || v.km <= from) continue
+            if (!v.stop || v.kind != StopKind.PASS || v.km <= from) continue
             disc(c, x(v.km), y, 9f, Ink.PANEL, Ink.TEXT)
             Icons.pin(c, x(v.km), y, 13 * dp, Ink.TEXT, Ink.PANEL)
         }
         for (s in pl.stops) {
             if (s.km <= from) continue
             disc(c, x(s.km), y, 9f, Ink.PANEL, Ink.TEXT)
-            if (s.night) Icons.bed(c, x(s.km), y, 12 * dp, Ink.TEXT) else if (s.fuel) Icons.pump(c, x(s.km), y, 11 * dp, Ink.TEXT, Ink.PANEL) else Icons.cup(c, x(s.km), y, 11 * dp, Ink.TEXT)
+            stopIcon(c, s, x(s.km), y, 11 * dp)
         }
         disc(c, x0, y, 5f, Ink.ROUTE, 0xFFFFFFFF.toInt())
         disc(c, x1, y, 9f, Ink.TEXT, Ink.BG)
@@ -332,6 +346,17 @@ class TripRenderer(private val tiles: TileStore) {
     }
 
     companion object {
+        /** What to show when a turn is close: from here to a little past it. */
+        fun closeUp(e: TripEngine): List<LatLon> {
+            val t = e.trip ?: return emptyList()
+            val n = e.nextTurn()?.km ?: return emptyList()
+            // A turn that's still a while off is shown from half-way, close enough to see the roads.
+            val to = min(n, e.kmNow + 2.5)
+            val pts = (0..10).map { t.route.pointAt(e.kmNow + (to - e.kmNow) * it / 10) } +
+                listOf(.05, .1, .15).map { t.route.pointAt((to + it).coerceAtMost(t.route.totalKm)) }
+            return e.here?.let { pts + it } ?: pts
+        }
+
         /** The words under the dial. Kept apart from the drawing so they can be tested. */
         fun paceLines(pc: Pace?, e: TripEngine, pl: Itinerary): List<Pair<String, Int>> {
             val left = "${(pl.route.totalKm - e.kmNow).toInt()} km to go"
@@ -375,6 +400,97 @@ class TripRenderer(private val tiles: TileStore) {
         }
 
         fun wxFor(e: TripEngine, w: WxPoint, pl: Itinerary): Wx? = w.at(if (e.wxNow) e.now() else pl.etaAt(w.km))
+    }
+
+    // ---- next turn ----
+
+    /** The next turn: how far, how long, at what time, and what to do. */
+    fun turn(c: Canvas, box: RectF, e: TripEngine) {
+        val t = e.trip ?: return
+        val ahead = e.turnsAhead()
+        val n = ahead.firstOrNull() ?: return
+        val km = n.km - e.kmNow
+        val sec = e.untilTurn(n.km)
+        p.style = Paint.Style.FILL
+        p.color = if (sec < 40) 0xFF1D5F94.toInt() else 0xF0173A57.toInt()
+        c.drawRoundRect(box, 12 * dp, 12 * dp, p)
+        if (box.width() < 460 * dp) return tallTurn(c, box, e, t, n, ahead.getOrNull(1), km, sec)
+        val tall = box.height() >= 64 * dp
+        val s = box.height() * .68f
+        Icons.turn(c, n.move, box.left + box.height() * .5f, box.centerY(), s, 0xFFFFFFFF.toInt(), 0xFF173A57.toInt())
+
+        val x = box.left + box.height()
+        val at = "${e.away(sec)} · ${e.time(e.now() + sec.toLong(), t.offsetAt(n.km))}"
+        text(15f, Ink.TEXT, false)
+        val atW = p.measureText(at)
+        text(if (tall) 27f else 22f, 0xFFFFFFFF.toInt(), true)
+        val dist = Turns.distance(km)
+        val col = max(atW, p.measureText(dist))
+        c.drawText(dist, x, box.top + box.height() * .47f, p)
+        text(15f, Ink.TEXT, false)
+        c.drawText(at, x, box.top + box.height() * .83f, p)
+
+        val next = ahead.getOrNull(1)?.takeIf { it.km - n.km < .5 }
+        val tx = x + col + 16 * dp
+        val room = box.right - 10 * dp - tx
+        text(18f, 0xFFFFFFFF.toInt(), true)
+        val lines = wrap(n.text, room, if (next != null && !tall) 1 else 2)
+        val step = 21 * dp
+        val rows = lines.size + if (next != null) 1 else 0
+        var y = box.centerY() - (rows - 1) * step / 2 + 6 * dp
+        for (l in lines) {
+            c.drawText(l, tx, y, p)
+            y += step
+        }
+        if (next != null) {
+            text(14f, Ink.TEXT, false)
+            c.drawText(wrap("Then ${next.text.replaceFirstChar { it.lowercase() }}", room, 1)[0], tx, y, p)
+        }
+    }
+
+    /** The same on a narrow screen: distance and time on top, the instruction across the full width. */
+    private fun tallTurn(c: Canvas, box: RectF, e: TripEngine, t: Trip, n: Turn, after: Turn?, km: Double, sec: Double) {
+        val top = box.top + 30 * dp
+        Icons.turn(c, n.move, box.left + 30 * dp, top, 42 * dp, 0xFFFFFFFF.toInt(), 0xFF173A57.toInt())
+        text(28f, 0xFFFFFFFF.toInt(), true)
+        c.drawText(Turns.distance(km), box.left + 60 * dp, top + 10 * dp, p)
+        text(17f, Ink.TEXT, false)
+        p.textAlign = Paint.Align.RIGHT
+        c.drawText("${e.away(sec)} · ${e.time(e.now() + sec.toLong(), t.offsetAt(n.km))}", box.right - 12 * dp, top + 8 * dp, p)
+        p.textAlign = Paint.Align.LEFT
+        val next = after?.takeIf { it.km - n.km < .5 }
+        val room = box.width() - 24 * dp
+        text(18f, 0xFFFFFFFF.toInt(), true)
+        var y = box.top + 76 * dp
+        for (l in wrap(n.text, room, if (next != null) 1 else 2)) {
+            c.drawText(l, box.left + 12 * dp, y, p)
+            y += 23 * dp
+        }
+        if (next != null) {
+            text(15f, Ink.TEXT, false)
+            c.drawText(wrap("Then ${next.text.replaceFirstChar { it.lowercase() }}", room, 1)[0], box.left + 12 * dp, y, p)
+        }
+    }
+
+    /** Breaks [s] into at most [max] lines of [room], ending in "…" when it doesn't fit. */
+    private fun wrap(s: String, room: Float, max: Int): List<String> {
+        val out = ArrayList<String>()
+        var left = s
+        while (left.isNotEmpty() && out.size < max) {
+            var n = p.breakText(left, true, room, null)
+            if (n >= left.length) {
+                out += left
+                break
+            }
+            if (out.size == max - 1) {
+                out += left.take((n - 1).coerceAtLeast(0)).trimEnd() + "…"
+                break
+            }
+            n = left.lastIndexOf(' ', n).takeIf { it > 0 } ?: n.coerceAtLeast(1)
+            out += left.take(n)
+            left = left.drop(n).trimStart()
+        }
+        return out.ifEmpty { listOf("") }
     }
 
     // ---- arrival ----

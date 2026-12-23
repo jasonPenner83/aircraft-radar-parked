@@ -9,36 +9,63 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.Uri
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.car.app.notification.CarAppExtender
 import androidx.car.app.notification.CarPendingIntent
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.jason.roadtrip.car.TripCarAppService
 import com.jason.roadtrip.core.LatLon
+import com.jason.roadtrip.core.Turns
 
 /**
- * Follows the drive while Google Maps has the screen, and raises the fuel, break and weather
+ * Follows the drive while another app has the screen, speaks the directions, and raises the fuel, break and weather
  * reminders. They pop up over whatever Android Auto is showing.
  */
 class DriveService : Service() {
+    private var voice: Voice? = null
+    private var shown = ""
+    private var shownAt = 0L
     private val update = {
-        if (!TripEngine.driving) stopSelf()
+        if (!TripEngine.driving) stopSelf() else if (System.currentTimeMillis() - shownAt > 10_000) {
+            val (title, text) = words()
+            if (title + text != shown) {
+                shown = title + text
+                shownAt = System.currentTimeMillis()
+                getSystemService(NotificationManager::class.java).notify(9, ongoing(title, text))
+            }
+        }
     }
+
+    /** The next turn while giving directions, otherwise the arrival. */
+    private fun words(): Pair<String, String> {
+        val e = TripEngine
+        val t = e.trip
+        val p = e.plan
+        val arrive = if (t != null && p != null) "Arrive ${e.time(p.arrival, t.offsetAt(t.route.totalKm))}" else "Fuel, break and weather reminders are on"
+        val n = (if (e.guiding) e.nextTurn() else null) ?: return "Road Trip is following your drive" to arrive
+        val sec = e.untilTurn(n.km)
+        return n.text to "In ${Turns.distance(n.km - e.kmNow)}, ${e.away(sec)}, at ${e.time(e.now() + sec.toLong(), t!!.offsetAt(n.km))}. $arrive."
+    }
+
+    private fun ongoing(title: String, text: String): Notification = Notification.Builder(this, QUIET)
+        .setSmallIcon(R.drawable.ic_nav)
+        .setContentTitle(title)
+        .setContentText(text)
+        .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
+        .setCategory(Notification.CATEGORY_NAVIGATION)
+        .setOnlyAlertOnce(true)
+        .setOngoing(true)
+        .build()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         TripEngine.init(this)
         channels(this)
-        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        val n = Notification.Builder(this, QUIET)
-            .setSmallIcon(R.drawable.ic_nav)
-            .setContentTitle("Road Trip is following your drive")
-            .setContentText("Fuel, break and weather reminders are on")
-            .setContentIntent(open)
-            .setOngoing(true)
-            .build()
+        val n = words().let { ongoing(it.first, it.second) }
         try {
             startForeground(9, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
         } catch (e: Exception) {
@@ -49,6 +76,7 @@ class DriveService : Service() {
         if (!running) {
             running = true
             TripEngine.onAlert = { show(applicationContext, it) }
+            voice = Voice(this).also { v -> TripEngine.onSay = { v.say(it) } }
             TripEngine.acquireGps()
             TripEngine.listen(update)
         }
@@ -61,6 +89,10 @@ class DriveService : Service() {
             running = false
             TripEngine.unlisten(update)
             TripEngine.releaseGps()
+            TripEngine.onSay = null
+            // Let the last words out before the voice goes.
+            voice?.let { v -> Handler(Looper.getMainLooper()).postDelayed({ v.close() }, 6000) }
+            voice = null
         }
         super.onDestroy()
     }

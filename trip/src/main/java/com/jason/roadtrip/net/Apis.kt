@@ -2,9 +2,13 @@ package com.jason.roadtrip.net
 
 import com.jason.roadtrip.core.Geo
 import com.jason.roadtrip.core.LatLon
+import com.jason.roadtrip.core.Move
 import com.jason.roadtrip.core.Poi
 import com.jason.roadtrip.core.Route
+import com.jason.roadtrip.core.StopKind
 import com.jason.roadtrip.core.Town
+import com.jason.roadtrip.core.Turn
+import com.jason.roadtrip.core.Turns
 import com.jason.roadtrip.core.Wx
 import com.jason.roadtrip.core.WxPoint
 import org.json.JSONArray
@@ -26,6 +30,36 @@ object Search {
         return parse(Http.get("https://photon.komoot.io/api/?limit=8&lang=en&q=${enc(q)}$bias"))
     }
 
+    /** Somewhere to stop, near a place on the route. */
+    class Near(val place: Place, val km: Double, val offKm: Double) {
+        fun offText() = if (offKm < .3) "Right by the route" else "${Turns.distance(offKm)} off the route"
+    }
+
+    private fun tags(k: StopKind) = when (k) {
+        StopKind.FAST_FOOD -> listOf("amenity:fast_food")
+        StopKind.RESTAURANT -> listOf("amenity:restaurant")
+        StopKind.NIGHT -> listOf("tourism:hotel", "tourism:motel")
+        else -> listOf("highway:rest_area", "highway:services", "amenity:cafe")
+    }
+
+    /** Places of one kind around [kms] along the route, closest to the road first at each spot. */
+    fun near(route: Route, kms: List<Double>, kind: StopKind): List<Near> {
+        val out = ArrayList<Near>()
+        for ((i, km) in kms.withIndex()) {
+            if (i > 0) Thread.sleep(300)
+            val p = route.pointAt(km)
+            val body = Http.get("https://photon.komoot.io/reverse?lat=${f5(p.lat)}&lon=${f5(p.lon)}&radius=9&limit=30&lang=en" +
+                tags(kind).joinToString("") { "&osm_tag=$it" })
+            out += nearOf(parse(body), route, km)
+        }
+        return out.distinctBy { it.place.name + it.place.lat }.sortedBy { it.km }
+    }
+
+    fun nearOf(l: List<Place>, route: Route, km: Double): List<Near> = l.map {
+        val s = route.snap(LatLon(it.lat, it.lon), km - 25, km + 25)
+        Near(it, s.km, s.offKm)
+    }.filter { it.offKm < 6 }.sortedBy { it.offKm }.take(8)
+
     fun parse(body: String): List<Place> {
         val a = JSONObject(body).getJSONArray("features")
         return (0 until a.length()).mapNotNull { i ->
@@ -46,19 +80,20 @@ object Router {
     private const val VALHALLA = "https://valhalla1.openstreetmap.de"
 
     /** Drives through [pts] in order. */
-    fun route(pts: List<LatLon>): Route {
+    fun route(pts: List<LatLon>, heading: Double = Double.NaN): Route {
         val locs = JSONArray()
         pts.forEachIndexed { i, p ->
             val o = JSONObject().put("lat", p.lat).put("lon", p.lon)
             // Points in between don't split the trip. The radius lets the router pick the right side of
             // a divided highway; without it, a point on the wrong side means a long loop back.
+            if (i == 0 && !heading.isNaN()) o.put("heading", heading.toInt())
             if (i in 1 until pts.size - 1) o.put("type", "via").put("radius", 60)
             locs.put(o)
         }
         val req = JSONObject()
             .put("costing", "auto")
             .put("units", "kilometers")
-            .put("directions_type", "maneuvers")
+            .put("directions_type", "instructions")
             .put("locations", locs)
         val first = try {
             return parseValhalla(Http.post("$VALHALLA/route", req.toString(), "application/json"))
@@ -69,7 +104,7 @@ object Router {
             // Valhalla refuses very long routes; OSRM doesn't.
             return parseOsrm(Http.get("https://routing.openstreetmap.de/routed-car/route/v1/driving/" +
                 pts.joinToString(";") { "${f5(it.lon)},${f5(it.lat)}" } +
-                "?overview=full&geometries=polyline6&annotations=duration"))
+                "?overview=full&geometries=polyline6&annotations=duration&steps=true"))
         } catch (e: Exception) {
             throw java.io.IOException("No route: ${first.message}; ${e.message}")
         }
@@ -79,6 +114,7 @@ object Router {
         val legs = JSONObject(body).getJSONObject("trip").getJSONArray("legs")
         val pts = ArrayList<LatLon>()
         val sec = ArrayList<Triple<Int, Int, Double>>()
+        val steps = ArrayList<Triple<Int, JSONObject, Boolean>>()
         for (i in 0 until legs.length()) {
             val leg = legs.getJSONObject(i)
             val base = pts.size
@@ -86,22 +122,39 @@ object Router {
             val man = leg.getJSONArray("maneuvers")
             for (j in 0 until man.length()) {
                 val m = man.getJSONObject(j)
+                steps += Triple(base + m.getInt("begin_shape_index"), m, i == legs.length() - 1)
                 sec += Triple(base + m.getInt("begin_shape_index"), base + m.getInt("end_shape_index"), m.getDouble("time"))
             }
         }
-        return Route.build(pts, sec)
+        val r = Route.build(pts, sec)
+        // Every point the route goes through ends a leg with an "arrive"; only the last one is real.
+        r.turns = steps.mapNotNull { (at, m, last) -> Turns.valhalla(m, r.cumKm[at])?.takeIf { last || it.move != Move.ARRIVE } }
+        return r
     }
 
     fun parseOsrm(body: String): Route {
         val r = JSONObject(body).getJSONArray("routes").getJSONObject(0)
         val pts = Geo.decodePolyline(r.getString("geometry"))
         val legs = r.getJSONArray("legs")
+        fun turns(route: Route) = route.apply {
+            val steps = (0 until legs.length()).flatMap { l ->
+                val a = legs.getJSONObject(l).optJSONArray("steps") ?: JSONArray()
+                (0 until a.length()).map { a.getJSONObject(it) to (l == legs.length() - 1) }
+            }
+            val all = steps.sumOf { it.first.optDouble("distance", 0.0) }.coerceAtLeast(1.0)
+            var done = 0.0
+            turns = steps.mapNotNull { (s, last) ->
+                val km = done / all * totalKm
+                done += s.optDouble("distance", 0.0)
+                Turns.osrm(s, km)?.takeIf { last || it.move != Move.ARRIVE }
+            }
+        }
         val d = (0 until legs.length()).flatMap { l ->
             val a = legs.getJSONObject(l).getJSONObject("annotation").getJSONArray("duration")
             (0 until a.length()).map { a.getDouble(it) }
         }
-        if (d.size != pts.size - 1) return Route.build(pts, listOf(Triple(0, pts.size - 1, r.getDouble("duration"))))
-        return Route.build(pts, d.mapIndexed { i, t -> Triple(i, i + 1, t) })
+        if (d.size != pts.size - 1) return turns(Route.build(pts, listOf(Triple(0, pts.size - 1, r.getDouble("duration")))))
+        return turns(Route.build(pts, d.mapIndexed { i, t -> Triple(i, i + 1, t) }))
     }
 
     /** Fills in posted limits from the map, a stretch at a time. A stretch that fails stays unknown. */

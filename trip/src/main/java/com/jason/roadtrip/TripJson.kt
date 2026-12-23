@@ -3,7 +3,10 @@ package com.jason.roadtrip
 import com.jason.roadtrip.core.Geo
 import com.jason.roadtrip.core.Poi
 import com.jason.roadtrip.core.Route
+import com.jason.roadtrip.core.Move
 import com.jason.roadtrip.core.Skip
+import com.jason.roadtrip.core.StopKind
+import com.jason.roadtrip.core.Turn
 import com.jason.roadtrip.core.Town
 import com.jason.roadtrip.core.Wx
 import com.jason.roadtrip.core.WxPoint
@@ -27,7 +30,8 @@ object TripJson {
             .put("shape", Geo.encodePolyline(r.pts))
             .put("sec", JSONArray(r.cumSec.map { Math.round(it * 10) / 10.0 }))
             .put("limits", lim).put("wxAt", t.wxAt).put("gaps", JSONArray(t.gaps))
-            .put("vias", JSONArray(t.vias.map { JSONArray().put(it.name).put(it.lat).put(it.lon).put(it.stop).put(it.km).put(it.night) }))
+            .put("vias", JSONArray(t.vias.map { JSONArray().put(it.name).put(it.lat).put(it.lon).put(it.stop).put(it.km).put(it.kind.name) }))
+            .put("turns", JSONArray(r.turns.map { JSONArray().put(it.km).put(it.move.name).put(it.text).put(it.road).put(it.say) }))
             .put("by", t.arriveBy)
             .put("skips", JSONArray(t.skips.map { JSONArray().put(it.km).put(it.lat).put(it.lon).put(it.rest).put(it.fuel) }))
             .put("pois", JSONArray(t.pois.map {
@@ -46,11 +50,17 @@ object TripJson {
 
     private fun <T> JSONArray.list(f: (Int) -> T) = (0 until length()).map(f)
 
+    /** Older files say true or false for "overnight" here. */
+    private fun kind(s: String) = if (s == "true") StopKind.NIGHT else StopKind.entries.firstOrNull { it.name == s } ?: StopKind.PASS
+
     fun read(o: JSONObject): Trip {
         val pts = Geo.decodePolyline(o.getString("shape"))
         val s = o.getJSONArray("sec")
         val base = Route.build(pts, emptyList())
         val r = Route(pts, base.cumKm, DoubleArray(pts.size) { s.getDouble(it) })
+        r.turns = o.optJSONArray("turns")?.let { a ->
+            a.list { i -> a.getJSONArray(i).let { Turn(it.getDouble(0), Move.valueOf(it.getString(1)), it.getString(2), it.getString(3), it.getString(4)) } }
+        } ?: emptyList()
         val lim = o.getJSONArray("limits")
         for (k in 0 until lim.length() step 2) {
             val v = lim.getDouble(k + 1)
@@ -82,7 +92,7 @@ object TripJson {
             o.getJSONArray("gaps").let { a -> a.list { a.getString(it) } },
             // Trips saved by older versions don't have this.
             o.optJSONArray("vias")?.let { a ->
-                a.list { i -> a.getJSONArray(i).let { Via(it.getString(0), it.getDouble(1), it.getDouble(2), it.getBoolean(3), it.getDouble(4), it.optBoolean(5)) } }
+                a.list { i -> a.getJSONArray(i).let { Via(it.getString(0), it.getDouble(1), it.getDouble(2), it.getBoolean(3), it.getDouble(4), kind(it.optString(5))) } }
             } ?: emptyList(),
             o.optLong("by"),
             o.optJSONArray("skips")?.let { a ->

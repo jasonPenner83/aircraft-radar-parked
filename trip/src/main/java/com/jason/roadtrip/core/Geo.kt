@@ -131,6 +131,9 @@ class Route(val pts: List<LatLon>, val cumKm: DoubleArray, val cumSec: DoubleArr
     /** Posted limit in km/h for the piece starting at each point. NaN = not mapped. */
     val limit = DoubleArray(pts.size) { Double.NaN }
 
+    /** Turn-by-turn instructions in order; empty when the route came without them. */
+    var turns: List<Turn> = emptyList()
+
     val totalKm get() = cumKm.last()
     val totalSec get() = cumSec.last()
 

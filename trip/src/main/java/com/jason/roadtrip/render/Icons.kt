@@ -4,8 +4,10 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import com.jason.roadtrip.core.Move
 import com.jason.roadtrip.core.Risk
 import com.jason.roadtrip.core.Sky
+import com.jason.roadtrip.core.StopKind
 
 object Ink {
     const val BG = 0xFF0E1620.toInt()
@@ -111,6 +113,93 @@ object Icons {
         c.drawCircle(cx + s * .24f, cy + s * .08f, s * .17f, p)
         r.set(cx - s * .22f, cy, cx + s * .26f, cy + s * .25f)
         c.drawRoundRect(r, s * .1f, s * .1f, p)
+    }
+
+    /** One of the driver's own stops. */
+    fun own(c: Canvas, k: StopKind, cx: Float, cy: Float, s: Float, color: Int, hole: Int) = when (k) {
+        StopKind.PASS -> pin(c, cx, cy, s * 1.1f, color, hole)
+        StopKind.BREAK -> cup(c, cx, cy, s, color)
+        StopKind.FAST_FOOD -> burger(c, cx, cy, s, color)
+        StopKind.RESTAURANT -> meal(c, cx, cy, s, color)
+        StopKind.NIGHT -> bed(c, cx, cy, s * 1.07f, color)
+    }
+
+    fun burger(c: Canvas, cx: Float, cy: Float, s: Float, color: Int) {
+        fill(color)
+        r.set(cx - s * .4f, cy - s * .38f, cx + s * .4f, cy + s * .22f)
+        c.drawArc(r, 180f, 180f, true, p)
+        r.set(cx - s * .42f, cy, cx + s * .42f, cy + s * .11f)
+        c.drawRect(r, p)
+        r.set(cx - s * .4f, cy + s * .19f, cx + s * .4f, cy + s * .38f)
+        c.drawRoundRect(r, s * .08f, s * .08f, p)
+    }
+
+    fun meal(c: Canvas, cx: Float, cy: Float, s: Float, color: Int) {
+        stroke(color, s * .08f)
+        for (i in -1..1) c.drawLine(cx + s * (-.2f + i * .12f), cy - s * .42f, cx + s * (-.2f + i * .12f), cy - s * .14f, p)
+        c.drawLine(cx - s * .32f, cy - s * .12f, cx - s * .08f, cy - s * .12f, p)
+        c.drawLine(cx - s * .2f, cy - s * .12f, cx - s * .2f, cy + s * .42f, p)
+        c.drawLine(cx + s * .2f, cy - s * .42f, cx + s * .2f, cy + s * .42f, p)
+        fill(color)
+        r.set(cx + s * .06f, cy - s * .44f, cx + s * .34f, cy + s * .06f)
+        c.drawOval(r, p)
+    }
+
+    /** The arrow for a turn. */
+    fun turn(c: Canvas, m: Move, cx: Float, cy: Float, s: Float, color: Int, hole: Int) {
+        when (m) {
+            Move.ARRIVE -> return flag(c, cx, cy, s * .9f, color)
+            Move.STOP -> return pin(c, cx, cy, s, color, hole)
+            else -> Unit
+        }
+        val w = s * .13f
+        stroke(color, w)
+        path.reset()
+        if (m == Move.UTURN) {
+            path.moveTo(cx + s * .22f, cy + s * .42f)
+            path.lineTo(cx + s * .22f, cy - s * .12f)
+            path.cubicTo(cx + s * .22f, cy - s * .5f, cx - s * .22f, cy - s * .5f, cx - s * .22f, cy - s * .12f)
+            path.lineTo(cx - s * .22f, cy + s * .08f)
+            c.drawPath(path, p)
+            return head(c, cx - s * .22f, cy + s * .3f, 180f, s, color)
+        }
+        if (m == Move.ROUNDABOUT) {
+            c.drawCircle(cx, cy + s * .04f, s * .19f, p)
+            c.drawLine(cx, cy + s * .23f, cx, cy + s * .44f, p)
+            c.drawLine(cx, cy - s * .15f, cx, cy - s * .22f, p)
+            return head(c, cx, cy - s * .46f, 0f, s, color)
+        }
+        if (m == Move.MERGE) {
+            c.drawLine(cx - s * .28f, cy + s * .42f, cx, cy + s * .08f, p)
+            c.drawLine(cx + s * .28f, cy + s * .42f, cx, cy + s * .08f, p)
+        }
+        // Up the stem, then out at the turn's own angle. A sharp turn starts higher to leave room.
+        val a = Math.toRadians(m.angle.toDouble())
+        val sin = Math.sin(a).toFloat()
+        val cos = Math.cos(a).toFloat()
+        val bx = cx - sin * s * .2f
+        val by = cy + s * (if (cos < -.1f) -.2f else if (cos < .9f) 0f else .08f)
+        val tx = bx + sin * s * .3f
+        val ty = by - cos * s * .3f
+        path.moveTo(bx, if (m == Move.MERGE) by else cy + s * .44f)
+        path.lineTo(bx, by)
+        path.lineTo(tx, ty)
+        c.drawPath(path, p)
+        head(c, tx + sin * s * .22f, ty - cos * s * .22f, m.angle, s, color)
+    }
+
+    /** An arrowhead with its tip at (x, y), pointing [deg] clockwise from up. */
+    private fun head(c: Canvas, x: Float, y: Float, deg: Float, s: Float, color: Int) {
+        fill(color)
+        c.save()
+        c.rotate(deg, x, y)
+        path.reset()
+        path.moveTo(x, y)
+        path.lineTo(x - s * .2f, y + s * .26f)
+        path.lineTo(x + s * .2f, y + s * .26f)
+        path.close()
+        c.drawPath(path, p)
+        c.restore()
     }
 
     fun pump(c: Canvas, cx: Float, cy: Float, s: Float, color: Int, hole: Int) {

@@ -2,9 +2,11 @@ package com.jason.roadtrip
 
 import com.jason.roadtrip.core.Geo
 import com.jason.roadtrip.core.LatLon
+import com.jason.roadtrip.core.Move
 import com.jason.roadtrip.core.Poi
 import com.jason.roadtrip.core.Route
 import com.jason.roadtrip.core.Town
+import com.jason.roadtrip.core.Turn
 import com.jason.roadtrip.core.Wx
 import com.jason.roadtrip.core.WxPoint
 import com.jason.roadtrip.net.Place
@@ -26,8 +28,17 @@ object Fake {
         pts += line.last()
         val r = Route.build(pts, emptyList())
         val sec = DoubleArray(pts.size) { r.cumKm[it] / 100 * 3600 }
-        return Route(pts, r.cumKm, sec).also { it.limit.fill(100.0); it.limit.fill(110.0, 60, 400); it.limit.fill(50.0, 0, 20) }
+        return Route(pts, r.cumKm, sec).also { it.limit.fill(100.0); it.limit.fill(110.0, 60, 400); it.limit.fill(50.0, 0, 20)
+            it.turns = turns(it) }
     }
+
+    private fun turns(r: Route) = listOf(
+        Turn(2.0, Move.RIGHT, "Turn right onto Portage Avenue, MB 1", "Portage Avenue", "Turn right onto Portage Avenue"),
+        Turn(62.0, Move.RAMP_RIGHT, "Take the exit on the right onto Trans-Canada Highway toward Brandon", "Trans-Canada Highway", "Take the exit on the right toward Brandon"),
+        Turn(62.3, Move.MERGE, "Merge onto Trans-Canada Highway", "Trans-Canada Highway", "Merge onto Trans-Canada Highway"),
+        Turn(400.0, Move.LEFT, "Turn left onto Grant Road", "Grant Road", "Turn left onto Grant Road"),
+        Turn(r.totalKm, Move.ARRIVE, "Arrive at your destination", "", "You have arrived"),
+    )
 
     fun poi(r: Route, km: Double, name: String, fuel: Boolean = true, off: Double = .3, h24: Boolean = false) =
         r.pointAt(km).let { Poi(km, off, it.lat, it.lon, name, fuel, h24) }
