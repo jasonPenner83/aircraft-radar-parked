@@ -37,6 +37,7 @@ It's a Car App Library app in the navigation category, so unlike the parked apps
    Directions work too: share them from Google Maps and their stops and dragged points come along. The
    road between those points is worked out again here, so drag the route where you care which way it goes.
    Google doesn't document that link format.
+   The trip always starts where the phone is. If the link started elsewhere, the app offers that start as a button.
    Tap a stop of yours to change what it's for or remove it. Tap a planned fuel or break stop to skip it, to
    be guided right up to it, or to swap a break for food nearby.
 2. Check **Fuel** and **Leave**, and set the truck's numbers once under **Settings**.

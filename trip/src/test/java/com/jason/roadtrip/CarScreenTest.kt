@@ -72,6 +72,27 @@ class CarScreenTest {
     }
 
     @Test @Config(sdk = [34], qualifiers = "w412dp-h915dp-420dpi")
+    fun aSharedRouteStartsAtThePhone() {
+        val a = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val home = Fake.route().pts.first()
+        TripEngine.setForTest(null, Settings(), 100.0, 0.0, false, home, Double.NaN)
+        val asked = java.util.concurrent.LinkedBlockingQueue<List<LatLon>>()
+        val real = TripEngine.router
+        TripEngine.router = { line, _ -> asked += line; throw java.io.IOException("no network in tests") }
+        try {
+            fun p(n: String, lat: Double, lon: Double) = com.jason.roadtrip.net.MapsShare.Point(n, LatLon(lat, lon), true)
+            // The link's own start is in Ontario, with exact coordinates.
+            a.follow(listOf(p("Example Street", 43.2, -79.8), p("Brandon", 49.84, -99.95), p("Regina", 50.45, -104.6)))
+            val line = asked.poll(5, java.util.concurrent.TimeUnit.SECONDS)!!
+            assertEquals(3, line.size)
+            assertEquals(home.lon, line[0].lon, 0.0)
+            assertEquals(-104.6, line[2].lon, 0.0)
+        } finally {
+            TripEngine.router = real
+        }
+    }
+
+    @Test
     fun phoneScreenDraws() {
         val t = Fake.trip(now)
         val a = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup().get()

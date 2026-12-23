@@ -1,6 +1,5 @@
 package com.jason.roadtrip.net
 
-import com.jason.roadtrip.core.Geo
 import com.jason.roadtrip.core.LatLon
 import java.io.IOException
 import java.net.URLDecoder
@@ -111,8 +110,7 @@ object MapsShare {
 
     /**
      * Fills in coordinates for points that came by name only. Throws when one can't be found, except the
-     * start: that falls back to null, meaning the phone's own location, which is where a shared route
-     * nearly always starts. A wrong guess there would move the whole trip.
+     * start: that falls back to null. Trips begin at the phone, so the link's start is only an offer.
      */
     fun locate(route: List<Point>, near: LatLon?, find: (String, LatLon?) -> List<Place> = Search::find): List<Point> {
         var last = near
@@ -120,7 +118,8 @@ object MapsShare {
             val at = p.at ?: if (i == 0) start(p.name, near, find) else {
                 lookUp(p.name, last, find) ?: throw IOException("Couldn't find \"${p.name}\". Try dropping it from the route.")
             }
-            last = at ?: last
+            // The start may be wrong, so it only steers the other lookups when the phone's place isn't known.
+            last = if (i == 0) near ?: at else at ?: last
             Point(p.name, at, p.stop)
         }
     }
@@ -157,9 +156,6 @@ object MapsShare {
 
     /** The name without the address behind it, for lists. */
     fun shortName(n: String) = if (coords(n) != null) "Dropped pin" else n.substringBefore(",").trim()
-
-    /** True when the shared start is somewhere other than where the phone is. */
-    fun startsElsewhere(start: LatLon?, here: LatLon?) = start != null && (here == null || Geo.km(start, here) > 5)
 
     private fun place(n: String, p: LatLon) = Result(place = Place(n, "From Google Maps", p.lat, p.lon))
 

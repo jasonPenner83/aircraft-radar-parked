@@ -182,7 +182,6 @@ object TripEngine {
             changed()
             return
         }
-        here = here ?: start
         val id = ++job
         error = null
         busy = "Finding the route to ${dest.name}"
@@ -190,7 +189,7 @@ object TripEngine {
         changed()
         io.execute {
             try {
-                val route = Router.route(listOf(start) + vias.map { LatLon(it.lat, it.lon) } + LatLon(dest.lat, dest.lon))
+                val route = router(listOf(start) + vias.map { LatLon(it.lat, it.lon) } + LatLon(dest.lat, dest.lon), Double.NaN)
                 var at = 0.0
                 val keep = trip?.takeIf { it.dest == dest }?.skips ?: emptyList()
                 sync(id) {
@@ -621,6 +620,15 @@ object TripEngine {
         val p = if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) LocationManager.GPS_PROVIDER
         else LocationManager.FUSED_PROVIDER
         runCatching { lm.requestLocationUpdates(p, 1000L, 0f, gps, Looper.getMainLooper()) }
+        // Satellites can take minutes indoors, and the last known place may be from another town.
+        runCatching {
+            lm.getCurrentLocation(LocationManager.FUSED_PROVIDER, null, app.mainExecutor) { l ->
+                if (l != null && lastFix.let { it == null || it.elapsedRealtimeNanos < l.elapsedRealtimeNanos }) {
+                    here = LatLon(l.latitude, l.longitude)
+                    changed()
+                }
+            }
+        }
     }
 
     fun releaseGps() {

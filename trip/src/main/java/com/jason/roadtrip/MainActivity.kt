@@ -34,6 +34,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import com.jason.roadtrip.core.Geo
 import com.jason.roadtrip.core.LatLon
 import com.jason.roadtrip.core.Risk
 import com.jason.roadtrip.core.Settings
@@ -65,6 +66,8 @@ class MainActivity : Activity() {
     /** Set while the search box is picking a stop instead of a destination. */
     private var addingStop = false
     private var pickedKind: StopKind? = null
+    /** Where the last shared directions began, when that isn't where the phone is. Offered, never assumed. */
+    private var otherStart: MapsShare.Point? = null
     private val changed: () -> Unit = { refresh() }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -163,10 +166,13 @@ class MainActivity : Activity() {
         if (i?.action != Intent.ACTION_SEND) return
         val text = i.getStringExtra(Intent.EXTRA_TEXT) ?: return
         toast("Reading what you shared")
-        val here = TripEngine.here
         io.execute {
             try {
                 val r = MapsShare.read(text)
+                // Opened by the share itself, the app may still be waiting for the phone's location.
+                var tries = 0
+                while (TripEngine.here == null && tries++ < 32) Thread.sleep(250)
+                val here = TripEngine.here
                 val route = r?.route?.let { MapsShare.locate(it, here) }
                 main.post {
                     if (route != null) follow(route)
@@ -177,24 +183,32 @@ class MainActivity : Activity() {
                     } else toast("Couldn't read that link. Type the place's name instead.")
                 }
             } catch (e: Exception) {
-                main.post { toast(e.message ?: "Couldn't read that link") }
+                // Stays on screen: the trip still showing is the old one.
+                main.post {
+                    clearSearch()
+                    results.addView(label("${e.message ?: "Couldn't read that link."} The route you shared wasn't loaded.", 15f, Ink.AMBER))
+                }
             }
         }
     }
 
-    /** Plans along directions shared from Google Maps: same stops, same route points. */
-    private fun follow(route: List<MapsShare.Point>) {
+    /**
+     * Plans along directions shared from Google Maps: same stops, same route points. The trip begins at
+     * the phone whatever the link says, because the start in a link is often a guess or a bare address.
+     */
+    internal fun follow(route: List<MapsShare.Point>) {
         val end = route.last()
         val at = end.at ?: return toast("That link has no destination in it")
         val start = route.first()
         val vias = route.subList(1, route.size - 1).mapNotNull { p ->
             p.at?.let { Via(MapsShare.shortName(p.name), it.lat, it.lon, p.stop) }
         }
-        val elsewhere = !TripEngine.driving && MapsShare.startsElsewhere(start.at, TripEngine.here)
+        val here = TripEngine.here
         clearSearch()
+        otherStart = start.takeIf { !TripEngine.driving && it.at != null && here != null && Geo.km(it.at, here) > 25 }
         TripEngine.planTrip(
             Place(MapsShare.shortName(end.name), "From Google Maps", at.lat, at.lon),
-            from = if (elsewhere) start.at else null, vias = vias,
+            from = if (here == null) start.at else null, vias = vias,
         )
     }
 
@@ -225,6 +239,7 @@ class MainActivity : Activity() {
     }
 
     private fun clearSearch() {
+        otherStart = null
         hideKeyboard()
         addingStop = false
         search.hint = "Where to?"
@@ -281,6 +296,13 @@ class MainActivity : Activity() {
             body.addView(note("This trip starts ${gap.toInt()} km from where you are.", Ink.AMBER))
             body.addView(button("Start from my location", false) { e.startHere() },
                 LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
+        } else otherStart?.takeIf { !e.driving && e.busy == null }?.let { s ->
+            val name = if (s.name == "Your location") "the link's start" else MapsShare.shortName(s.name)
+            body.addView(note("This trip starts where you are. The Google Maps link started somewhere else.", Ink.DIM))
+            body.addView(button("Start from $name instead", false) {
+                otherStart = null
+                e.planTrip(t.dest, t.departEpoch, s.at, t.vias, t.arriveBy)
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
         }
         // Sleeping "in Saskatoon" still needs an actual bed.
         t.vias.filter { it.night && it.km > e.kmNow && t.towns.any { x -> x.name == it.name } }.forEach { v ->
