@@ -2,6 +2,9 @@ package com.jason.roadtrip
 
 import com.jason.roadtrip.core.Geo
 import com.jason.roadtrip.core.Poi
+import com.jason.roadtrip.core.Risk
+import com.jason.roadtrip.core.Road
+import com.jason.roadtrip.core.RoadReport
 import com.jason.roadtrip.core.Route
 import com.jason.roadtrip.core.Move
 import com.jason.roadtrip.core.Skip
@@ -33,6 +36,11 @@ object TripJson {
             .put("vias", JSONArray(t.vias.map { JSONArray().put(it.name).put(it.lat).put(it.lon).put(it.stop).put(it.km).put(it.kind.name) }))
             .put("turns", JSONArray(r.turns.map { JSONArray().put(it.km).put(it.move.name).put(it.text).put(it.road).put(it.say) }))
             .put("by", t.arriveBy)
+            .put("roads", t.report?.let { p ->
+                JSONObject().put("at", p.at).put("missing", JSONArray(p.missing)).put("l", JSONArray(p.roads.map {
+                    JSONArray().put(it.from).put(it.to).put(it.risk.name).put(it.title).put(JSONArray(it.more)).put(it.road).put(it.updated).put(it.event)
+                }))
+            })
             .put("skips", JSONArray(t.skips.map { JSONArray().put(it.km).put(it.lat).put(it.lon).put(it.rest).put(it.fuel) }))
             .put("pois", JSONArray(t.pois.map {
                 JSONArray().put(it.km).put(it.offKm).put(it.lat).put(it.lon).put(it.name).put(it.fuel).put(it.open24)
@@ -98,6 +106,16 @@ object TripJson {
             o.optJSONArray("skips")?.let { a ->
                 a.list { i -> a.getJSONArray(i).let { Skip(it.getDouble(0), it.getDouble(1), it.getDouble(2), it.getBoolean(3), it.getBoolean(4)) } }
             } ?: emptyList(),
+            o.optJSONObject("roads")?.let { p ->
+                RoadReport(p.getLong("at"), p.getJSONArray("l").let { a ->
+                    a.list { i ->
+                        val it = a.getJSONArray(i)
+                        val more = it.getJSONArray(4)
+                        Road(it.getDouble(0), it.getDouble(1), Risk.valueOf(it.getString(2)), it.getString(3), more.list { k -> more.getString(k) },
+                            it.getString(5), it.getLong(6), it.getBoolean(7))
+                    }
+                }, p.getJSONArray("missing").let { a -> a.list { k -> a.getString(k) } })
+            },
         )
     }
 }

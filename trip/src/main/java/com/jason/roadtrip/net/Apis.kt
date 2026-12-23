@@ -18,7 +18,7 @@ import java.util.Locale
 
 data class Place(val name: String, val detail: String, val lat: Double, val lon: Double)
 
-private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
+internal fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 private fun f5(d: Double) = String.format(Locale.US, "%.5f", d)
 private fun f4(d: Double) = String.format(Locale.US, "%.4f", d)
 private fun JSONObject.str(k: String) = if (isNull(k)) "" else optString(k, "").trim()

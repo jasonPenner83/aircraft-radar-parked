@@ -255,7 +255,7 @@ class MainActivity : Activity() {
         if (e.guiding) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // Rebuild the list only when something in it changed, not on every GPS fix.
-        val key = "${e.busy}|${e.error}|${e.driving}|${e.trip?.hashCode()}|${e.plan?.hashCode()}|${e.wxNow}|${e.fuelPct()?.toInt()}|${e.truckAt}|${e.recents.size}|${e.startGapKm() > 5}|${e.guide}|${e.held}"
+        val key = "${e.busy}|${e.error}|${e.driving}|${e.trip?.hashCode()}|${e.trip?.report?.at}|${e.plan?.hashCode()}|${e.wxNow}|${e.fuelPct()?.toInt()}|${e.truckAt}|${e.recents.size}|${e.startGapKm() > 5}|${e.guide}|${e.held}"
         if (key == lastKey) return
         lastKey = key
         body.removeAllViews()
@@ -315,12 +315,27 @@ class MainActivity : Activity() {
             "${e.money(e.burnedL * e.settings.price)} of extra fuel.", Ink.AMBER))
         for (w in p.warnings) body.addView(note(w, Ink.AMBER))
         for (g in t.gaps) body.addView(note(g, Ink.DIM))
+        roadsText()?.let { body.addView(note(it, if (t.report?.roads?.any { r -> r.closed && r.to > e.kmNow } == true) Ink.RED else Ink.DIM)) }
         for (i in Ahead.forPhone(e)) body.addView(item(i))
         val skipped = t.skips.count { it.km > e.kmNow }
         if (skipped > 0) body.addView(button("Put back ${if (skipped == 1) "the skipped stop" else "$skipped skipped stops"}", false) { e.unskip() },
             LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
-        body.addView(label("Weather: Open-Meteo.com. Map, stations and speed limits: © OpenStreetMap contributors. Routes: Valhalla and OSRM by FOSSGIS. " +
+        body.addView(label("Weather: Open-Meteo.com. Road reports: Manitoba 511, Saskatchewan Highway Hotline, Alberta 511, Ontario 511, through Esri Canada. Map, stations and speed limits: © OpenStreetMap contributors. Routes: Valhalla and OSRM by FOSSGIS. " +
             "Stations and limits can be out of date; signs win.", 12f, Ink.DIM).pad(0, 14, 0, 0))
+    }
+
+    /** What the provinces report about the roads, in a line or two. */
+    private fun roadsText(): String? {
+        val e = TripEngine
+        val t = e.trip ?: return null
+        val r = t.report ?: return if (e.busy == null && com.jason.roadtrip.net.Roads.along(t.route).isNotEmpty()) "Road reports didn't load. Check 511 before you leave." else null
+        val shut = r.roads.count { it.closed && it.to > e.kmNow }
+        return listOfNotNull(
+            if (shut > 0) "${if (shut == 1) "A closure is" else "$shut closures are"} reported on your route. Check 511 for the detour; this route doesn't avoid it." else null,
+            "Roads at ${e.time(r.at, t.offsetAt(e.kmNow))}: ${r.summary(e.kmNow, t.route.totalKm)}.",
+            if (r.missing.isEmpty()) null else "Nothing from ${r.missing.joinToString(" and ")}.",
+            if (e.later()) "Check again before you leave." else null,
+        ).joinToString(" ")
     }
 
     /** Where the fuel level comes from, so a surprising number can be judged. */
@@ -367,6 +382,7 @@ class MainActivity : Activity() {
                 Ahead.Kind.FUEL -> Icons.pump(c, s / 2, s / 2, s * .7f, Ink.TEXT, Ink.BG)
                 Ahead.Kind.BREAK -> Icons.cup(c, s / 2, s / 2, s * .7f, Ink.TEXT)
                 Ahead.Kind.STOP, Ahead.Kind.NIGHT -> Icons.own(c, i.own ?: StopKind.PASS, s / 2, s / 2, s * .7f, Ink.TEXT, Ink.BG)
+                Ahead.Kind.ROAD -> Icons.warn(c, s / 2, s / 2, s * .7f, Ink.risk(i.road?.risk), Ink.BG)
                 Ahead.Kind.ARRIVE -> Icons.flag(c, s / 2, s / 2, s * .7f, Ink.GREEN)
                 else -> Icons.sky(c, i.wx?.sky ?: Sky.CLOUDY, i.wx?.day ?: true, s / 2, s / 2, s * .9f)
             }

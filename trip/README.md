@@ -15,6 +15,9 @@ It's a Car App Library app in the navigation category, so unlike the parked apps
 - **Your own stops**: break, fast food, restaurant, overnight, or just pass through. Each has its own
   length (Settings) that counts in every later time, and a stop of ten minutes or more restarts the break clock.
   **Add a stop** lists towns ahead with the time you'd be there, then what's mapped around the one you pick.
+- **Road reports**: conditions, closures and incidents from Manitoba, Saskatchewan, Alberta and Ontario 511.
+  The coloured edge of the route is the road surface, the line itself is the weather, a red triangle is a
+  closure. They describe the road now, not when you get there, and refresh every half hour.
 - **Arrival**: time in the destination's own time zone, conditions then, and the 12 hours after.
 - **Stops**: fuel planned from tank size, fuel use and what's in the tank, always above a reserve;
   breaks on a set interval, combined with fuel when they fall close together.
@@ -49,8 +52,8 @@ The search button adds a stop; the speaker button mutes the directions.
 - Speed and fuel: Natural Resources Canada says 120 km/h burns about 20% more than 100 km/h. The app
   uses `(12000 + v²) / 22000`, which is constant rolling drag plus air drag that fits that figure.
 - The pace meter compares against holding the posted limit, only on stretches posted 80 km/h or more.
-- Arrival times use normal road speeds plus the planned stops. There's **no live traffic** and no road
-  closures; Google Maps has those.
+- Arrival times use normal road speeds plus the planned stops. There's **no live traffic**; Google Maps
+  has that. Reported closures are shown, but the route isn't moved around them.
 - Fuel level comes from the truck if Sync 3 shares it. Otherwise it's estimated from distance and speed,
   and corrected whenever Home Assistant passes on the truck's own reading (see below).
 - For a trip more than 12 hours away the plan assumes a full tank at the start, whatever is in it today.
@@ -84,7 +87,8 @@ data:
 All free and keyless, for personal use. Routes and limits: Valhalla and OSRM hosted by FOSSGIS.
 Stations, rest areas, towns: OpenStreetMap through Overpass, or Photon by komoot when Overpass is busy.
 Search: Photon. Weather:
-Open-Meteo. Map tiles: OpenStreetMap, fetched only for what's on screen and kept 7 days, as their
+Open-Meteo. Road reports: the provinces' 511 services as republished by Esri Canada, because their own
+interfaces need a registered key. Map tiles: OpenStreetMap, fetched only for what's on screen and kept 7 days, as their
 [policy](https://operations.osmfoundation.org/policies/tiles/) requires.
 
 ## Build

@@ -145,6 +145,19 @@ object Icons {
         c.drawOval(r, p)
     }
 
+    fun warn(c: Canvas, cx: Float, cy: Float, s: Float, color: Int, hole: Int) {
+        fill(color)
+        path.reset()
+        path.moveTo(cx, cy - s * .44f)
+        path.lineTo(cx + s * .5f, cy + s * .42f)
+        path.lineTo(cx - s * .5f, cy + s * .42f)
+        path.close()
+        c.drawPath(path, p)
+        stroke(hole, s * .1f)
+        c.drawLine(cx, cy - s * .12f, cx, cy + s * .12f, p)
+        c.drawPoint(cx, cy + s * .28f, p)
+    }
+
     /** The arrow for a turn. */
     fun turn(c: Canvas, m: Move, cx: Float, cy: Float, s: Float, color: Int, hole: Int) {
         when (m) {

@@ -142,6 +142,9 @@ class TripRenderer(private val tiles: TileStore) {
             val from = e.kmNow
             line(c, t, 0.0, from, w, h, size, 0xFF5A6875.toInt(), 3f)
             line(c, t, from, t.route.totalKm, w, h, size, 0xFF08111A.toInt(), 8.5f)
+            // Weather is the line; what the road itself is reported to be like is its edge.
+            for (x in rough(e)) line(c, t, max(from, x.from), x.to, w, h, size, Ink.risk(x.risk), 11f)
+            for (x in rough(e)) line(c, t, max(from, x.from), x.to, w, h, size, 0xFF08111A.toInt(), 7.5f)
             for ((a, b, risk) in bands(e)) line(c, t, a, b, w, h, size, Ink.risk(risk), 5f)
             for (v in t.vias) {
                 if (!v.stop || v.kind != StopKind.PASS || v.km < from) continue
@@ -155,6 +158,11 @@ class TripRenderer(private val tiles: TileStore) {
                 val y = sy(s.lat, size, h)
                 disc(c, x, y, 11f, Ink.PANEL, Ink.TEXT)
                 stopIcon(c, s, x, y, 13 * dp)
+            }
+            // Above the line, so a stop at the same spot doesn't hide it.
+            for (x in shut(e)) {
+                val q = t.route.pointAt(max(from, x.from))
+                Icons.warn(c, sx(q.lon, size, w), sy(q.lat, size, h) - 16 * dp, 26 * dp, Ink.RED, Ink.BG)
             }
             if (e.guiding) e.nextTurn()?.let { n ->
                 val q = t.route.pointAt(n.km)
@@ -242,6 +250,15 @@ class TripRenderer(private val tiles: TileStore) {
         p.style = Paint.Style.STROKE
         p.strokeCap = Paint.Cap.BUTT
         p.strokeWidth = 6 * dp
+        for (q in rough(e)) {
+            p.color = Ink.risk(q.risk)
+            p.strokeWidth = 13 * dp
+            c.drawLine(x(max(from, q.from)), y, x(q.to), y, p)
+            p.color = 0xFF08111A.toInt()
+            p.strokeWidth = 9 * dp
+            c.drawLine(x(max(from, q.from)), y, x(q.to), y, p)
+        }
+        p.strokeWidth = 6 * dp
         for ((a, b, risk) in bands(e)) {
             p.color = Ink.risk(risk)
             c.drawLine(x(a), y, x(b), y, p)
@@ -256,6 +273,7 @@ class TripRenderer(private val tiles: TileStore) {
             disc(c, x(s.km), y, 9f, Ink.PANEL, Ink.TEXT)
             stopIcon(c, s, x(s.km), y, 11 * dp)
         }
+        for (q in shut(e)) Icons.warn(c, x(max(from, q.from)), y - 14 * dp, 16 * dp, Ink.RED, Ink.BG)
         disc(c, x0, y, 5f, Ink.ROUTE, 0xFFFFFFFF.toInt())
         disc(c, x1, y, 9f, Ink.TEXT, Ink.BG)
         Icons.flag(c, x1, y, 11 * dp, Ink.BG)
@@ -346,6 +364,9 @@ class TripRenderer(private val tiles: TileStore) {
     }
 
     companion object {
+        private fun rough(e: TripEngine) = e.trip?.report?.roads?.filter { it.risk != Risk.OK && it.to > e.kmNow }?.sortedBy { it.risk } ?: emptyList()
+        private fun shut(e: TripEngine) = rough(e).filter { it.closed }
+
         /** What to show when a turn is close: from here to a little past it. */
         fun closeUp(e: TripEngine): List<LatLon> {
             val t = e.trip ?: return emptyList()

@@ -17,6 +17,9 @@ import com.jason.roadtrip.car.SpotScreen
 import com.jason.roadtrip.car.StopScreen
 import com.jason.roadtrip.core.StopKind
 import com.jason.roadtrip.core.LatLon
+import com.jason.roadtrip.core.Risk
+import com.jason.roadtrip.core.Road
+import com.jason.roadtrip.core.RoadReport
 import com.jason.roadtrip.core.Route
 import com.jason.roadtrip.core.Settings
 import com.jason.roadtrip.render.CarLayout
@@ -92,6 +95,14 @@ class CarScreenTest {
         snap("phone-drive"); shot("own")
         TripEngine.setForTest(ownStops(t), Settings(tankL = 87.0), 70.0, 0.0, false, t.route.pointAt(0.0), Double.NaN)
         snap("phone-own")
+        fun road(a: Double, b: Double, k: Risk, title: String, more: List<String>, event: Boolean = false) = Road(a, b, k, title, more, "Highway 1", now - 1800, event)
+        val rough = t.copy(report = RoadReport(now, listOf(road(0.0, 80.0, Risk.OK, "Bare", emptyList()), road(80.0, 210.0, Risk.CAUTION, "Partly Covered", listOf("Ice", "Swirling Snow")),
+            road(210.0, 380.0, Risk.OK, "Bare", emptyList()), road(410.0, 410.0, Risk.SEVERE, "Closure", listOf("Road closed due to blowing snow"), true)), emptyList()))
+        TripEngine.setForTest(rough, Settings(tankL = 87.0), 87.0, 20.0, true, t.route.pointAt(20.0), 100.0)
+        shot("roads"); snap("phone-roads")
+        assertTrue(Ahead.forCar(TripEngine).any { it.title.contains("Road closed") })
+        assertTrue(Ahead.forCar(TripEngine).size <= 6)
+        AheadScreen(TestCarContext.createCarContext(app)).onGetTemplate()
         TripEngine.setForTest(null, Settings(tankL = 87.0), 87.0, 0.0, false, null, Double.NaN)
         snap("phone-empty")
     }

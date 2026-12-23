@@ -9,6 +9,7 @@ import com.jason.roadtrip.core.Planner
 import com.jason.roadtrip.core.Settings
 import com.jason.roadtrip.net.Along
 import com.jason.roadtrip.net.Forecast
+import com.jason.roadtrip.net.Roads
 import com.jason.roadtrip.net.Router
 import com.jason.roadtrip.net.Search
 import com.jason.roadtrip.render.CarLayout
@@ -43,6 +44,19 @@ class LiveTest {
         println("LIVE ${r.turns.size} turns"); r.turns.take(12).forEach { println("LIVE turn ${it.km} ${it.move} | ${it.text} | ${it.say}") }
         for (k in listOf(StopKind.FAST_FOOD, StopKind.RESTAURANT, StopKind.NIGHT, StopKind.BREAK))
             println("LIVE near Yorkton and Saskatoon $k " + Search.near(r, listOf(r.snap(LatLon(51.21, -102.46)).km, r.snap(LatLon(bed.lat, bed.lon)).km), k).map { "${it.place.name} ${it.offText()}" })
+        for (v in Roads.along(r) + Roads.PROVINCES.last()) runCatching {
+            val on = if (v.name == "Ontario") Router.route(listOf(LatLon(49.77, -94.49), LatLon(48.38, -89.25))) else r
+            val raw = Roads.fetch(v, on)
+            for (b in raw) {
+                val fs = org.json.JSONObject(b).getJSONArray("features")
+                val ps = (0 until fs.length()).map { fs.getJSONObject(it).getJSONObject("properties") }
+                println("LIVE roads ${v.name}: ${ps.size}, ${ps.groupingBy { it.optString("Primary_Condition").ifEmpty { it.optString("EventType") + "/" + it.optString("EventSubType") } }.eachCount()}")
+                ps.take(2).forEach { println("LIVE raw $it".take(700)) }
+            }
+            println("LIVE roads ${v.name} used:"); Roads.merge(Roads.parse(raw, on, System.currentTimeMillis() / 1000)).forEach { println("LIVE road $it") }
+        }.onFailure { println("LIVE roads ${v.name} failed $it") }
+        val report = Roads.load(r, System.currentTimeMillis() / 1000)
+        lap("roads: ${report?.summary(0.0, r.totalKm)}, missing ${report?.missing}")
         org.robolectric.shadows.ShadowLog.stream = System.out
         val mid = r.snap(LatLon(bed.lat, bed.lon))
         assertTrue("missed ${bed.name}", mid.offKm < .5)
@@ -56,7 +70,7 @@ class LiveTest {
         val wx = Forecast.parse(Forecast.load(r, kms, 10), kms, kms.mapIndexed { i, k -> if (i == 24) dest.name else Planner.townNear(f.towns, k).ifEmpty { "km ${k.toInt()}" } })
         lap("weather ${wx.size} points")
         TripEngine.init(app)
-        val t = Trip(dest, now, r, f.pois, f.towns, wx, now)
+        val t = Trip(dest, now, r, f.pois, f.towns, wx, now, report = report)
         TripEngine.setForTest(t, Settings(), 125.0, 0.0, false, wpg, Double.NaN)
         println("WARNINGS ${TripEngine.plan!!.warnings}")
         Ahead.forPhone(TripEngine).forEach { println("PHONE ${it.title} | ${it.detail}") }

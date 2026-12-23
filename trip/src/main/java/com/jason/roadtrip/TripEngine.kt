@@ -13,6 +13,7 @@ import com.jason.roadtrip.core.LatLon
 import com.jason.roadtrip.core.Carry
 import com.jason.roadtrip.core.Move
 import com.jason.roadtrip.core.Own
+import com.jason.roadtrip.core.RoadReport
 import com.jason.roadtrip.core.Pace
 import com.jason.roadtrip.core.Planner
 import com.jason.roadtrip.core.Poi
@@ -29,6 +30,7 @@ import com.jason.roadtrip.core.WxPoint
 import com.jason.roadtrip.net.Along
 import com.jason.roadtrip.net.Forecast
 import com.jason.roadtrip.net.Place
+import com.jason.roadtrip.net.Roads
 import com.jason.roadtrip.net.Router
 import org.json.JSONArray
 import org.json.JSONObject
@@ -62,12 +64,15 @@ class Trip(
     val vias: List<Via> = emptyList(),
     val arriveBy: Long = 0,
     val skips: List<Skip> = emptyList(),
+    /** Reported road conditions; null until a province has answered. */
+    val report: RoadReport? = null,
 ) {
     fun copy(
         pois: List<Poi> = this.pois, towns: List<Town> = this.towns, wx: List<WxPoint> = this.wx,
         wxAt: Long = this.wxAt, gaps: List<String> = this.gaps, departEpoch: Long = this.departEpoch,
         vias: List<Via> = this.vias, arriveBy: Long = this.arriveBy, skips: List<Skip> = this.skips,
-    ) = Trip(dest, departEpoch, route, pois, towns, wx, wxAt, gaps, vias, arriveBy, skips)
+        report: RoadReport? = this.report,
+    ) = Trip(dest, departEpoch, route, pois, towns, wx, wxAt, gaps, vias, arriveBy, skips, report)
 
     fun wxNear(km: Double) = wx.minByOrNull { kotlin.math.abs(it.km - km) }
     fun offsetAt(km: Double): Int =
@@ -215,6 +220,8 @@ object TripEngine {
         } catch (e: Exception) {
             gaps = gaps + "Weather didn't load (${e.message})."
         }
+        post(id) { busy = "Checking road conditions" }
+        loadRoads(id)
         post(id) { busy = "Finding fuel and rest stops" }
         try {
             val f = Along.parse(Along.load(route), route)
@@ -266,6 +273,17 @@ object TripEngine {
             }
         }
         done.await()
+    }
+
+    /** Runs on the io thread. When nobody answers, the last report stays, with its time on it. */
+    private fun loadRoads(id: Int) {
+        if (id != job) return
+        val r = trip?.route ?: return
+        val rep = runCatching { Roads.load(r, now()) }.getOrNull() ?: return
+        post(id) {
+            trip = trip?.copy(report = rep)
+            save()
+        }
     }
 
     /** Runs on the io thread. */
@@ -434,6 +452,7 @@ object TripEngine {
                 share to Trip(
                     t.dest, t.departEpoch, route, Carry.pois(t.pois, route), Carry.towns(t.towns, t.route, route),
                     Carry.wx(t.wx, t.route, route), t.wxAt, t.gaps, place(route, vias), t.arriveBy, place(route, t.skips),
+                    t.report?.on(t.route, route),
                 )
             }
             sync(id) {
@@ -615,6 +634,8 @@ object TripEngine {
 
         val t = trip
         if (t == null || !driving) {
+            // Someone is looking at a trip planned a while ago.
+            if (t != null && now() - t.wxAt > 1800 && now() - lastWxTry > 300 && busy == null) refreshWx()
             changed()
             return
         }
@@ -807,7 +828,10 @@ object TripEngine {
     fun refreshWx() {
         val id = job
         lastWxTry = now()
-        io.execute { runCatching { loadWx(id) } }
+        io.execute {
+            runCatching { loadWx(id) }
+            loadRoads(id)
+        }
     }
 
     private fun checkAlerts() {
@@ -835,6 +859,14 @@ object TripEngine {
         if (!pushing && sinceBreakSec > due && sinceBreakSec - lastBreakAlert > 1800) {
             lastBreakAlert = sinceBreakSec
             onAlert?.invoke(Alert(2, "Time for a break", "${hm(sinceBreakSec)} since the last one you took or skipped.", R.drawable.ic_cup, null))
+        }
+        for (r in t.report?.roads ?: emptyList()) {
+            val away = r.from - kmNow
+            if (r.risk == Risk.OK || r.to < kmNow || away > (if (r.risk == Risk.SEVERE) 200 else 40)) continue
+            // Named by its words and rough place, so a refresh doesn't repeat it but a change does.
+            if (!alerted.add("road${r.title}${(r.from / 60).toInt()}")) continue
+            onAlert?.invoke(Alert(4, "${Ahead.roadTitle(r)} ${if (away < 2) "here" else "in ${away.toInt()} km"}", Ahead.roadText(this, r), R.drawable.ic_warn, null))
+            break
         }
         val hereRisk = t.wxNear(kmNow)?.at(now())?.risk ?: Risk.OK
         for (w in t.wx) {

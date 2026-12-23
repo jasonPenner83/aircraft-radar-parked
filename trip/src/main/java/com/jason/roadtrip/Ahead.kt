@@ -3,6 +3,7 @@ package com.jason.roadtrip
 import com.jason.roadtrip.core.Itinerary
 import com.jason.roadtrip.core.LatLon
 import com.jason.roadtrip.core.Risk
+import com.jason.roadtrip.core.Road
 import com.jason.roadtrip.core.Stop
 import com.jason.roadtrip.core.StopKind
 import com.jason.roadtrip.core.Wx
@@ -10,7 +11,7 @@ import com.jason.roadtrip.core.WxPoint
 
 /** Stops, weather and arrival merged into one list, in the order you'll meet them. */
 object Ahead {
-    enum class Kind { START, FUEL, BREAK, STOP, NIGHT, WEATHER, ARRIVE }
+    enum class Kind { START, FUEL, BREAK, STOP, NIGHT, WEATHER, ROAD, ARRIVE }
 
     class Item(
         val kind: Kind, val km: Double, val time: String, val name: String,
@@ -19,7 +20,29 @@ object Ahead {
         val stop: Stop? = null,
         /** Set on the driver's own stops. */
         val own: StopKind? = null,
+        val road: Road? = null,
     )
+
+    fun roadTitle(r: Road) = when {
+        r.closed -> "Road closed"
+        r.event -> "Incident"
+        r.title.startsWith("travel", true) -> r.title.lowercase().replaceFirstChar { it.uppercase() }
+        else -> "Road ${r.title.lowercase()}"
+    }
+
+    fun roadText(e: TripEngine, r: Road): String {
+        val t = e.trip ?: return ""
+        val bits = ArrayList<String>()
+        if (r.more.isNotEmpty()) bits += r.more.joinToString(", ").lowercase().replaceFirstChar { it.uppercase() }.trimEnd('.').let { if (r.event) r.more.joinToString(", ").replaceFirstChar { c -> c.uppercase() }.trimEnd('.') else it }
+        val km = r.to - maxOf(r.from, e.kmNow)
+        val near = com.jason.roadtrip.core.Planner.townNear(t.towns, r.from)
+        bits += listOfNotNull(
+            r.road.ifEmpty { null }, if (near.isEmpty()) null else if (km >= 2) "from near $near" else "near $near",
+            if (km >= 2) "for ${km.toInt()} km" else null,
+        ).joinToString(" ").replaceFirstChar { it.uppercase() }
+        if (r.updated > 0) bits += "Reported ${e.time(r.updated, t.offsetAt(r.from))}"
+        return bits.filter { it.isNotEmpty() }.joinToString(". ") + "."
+    }
 
     /** A town coming up, and when you'd be there. */
     class Spot(val km: Double, val name: String, val time: String, val detail: String)
@@ -112,6 +135,12 @@ object Ahead {
             out += Item(Kind.STOP, v.km, time, v.name, "$time  ${v.name}", "Your stop, in ${(v.km - e.kmNow).toInt()} km",
                 t.wxNear(v.km)?.at(eta), LatLon(v.lat, v.lon), own = StopKind.PASS)
         }
+        for (r in t.report?.roads ?: emptyList()) {
+            if (r.risk == Risk.OK || r.to < e.kmNow) continue
+            val at = maxOf(r.from, e.kmNow)
+            val time = e.time(p.etaAt(at), off(at))
+            out += Item(Kind.ROAD, at, time, roadTitle(r), "$time  ${roadTitle(r)}", roadText(e, r), null, null, road = r)
+        }
         for ((i, w) in t.wx.withIndex()) {
             if (w.km < e.kmNow || i == t.wx.size - 1) continue
             out += weather(e, w, p.etaAt(w.km)) ?: continue
@@ -161,12 +190,13 @@ object Ahead {
         if (a.isEmpty()) return a
         val stops = a.filter { it.kind == Kind.FUEL || it.kind == Kind.BREAK || it.kind == Kind.STOP || it.kind == Kind.NIGHT }
             .let { l -> (l.take(3) + l.filter { it.kind == Kind.NIGHT }.take(1)).distinct() }
-        val room = 5 - stops.size
+        val roads = a.filter { it.road != null }.sortedByDescending { it.road!!.risk }.take(5 - stops.size).take(if (a.any { it.road?.risk == Risk.SEVERE }) 2 else 1)
+        val room = 5 - stops.size - roads.size
         val wx = ArrayList<Item>()
         for (i in a.filter { it.kind == Kind.WEATHER && it.wx!!.risk != Risk.OK }.sortedByDescending { it.wx!!.risk }) {
             if (wx.size < room && wx.none { it.wx!!.label == i.wx!!.label && Math.abs(it.km - i.km) < 200 }) wx += i
         }
-        if (wx.isEmpty()) a.filter { it.kind == Kind.WEATHER }.let { l -> l.getOrNull(l.size / 2)?.let { wx += it } }
-        return (stops + wx + a.last()).sortedBy { it.km }
+        if (wx.isEmpty() && room > 0) a.filter { it.kind == Kind.WEATHER }.let { l -> l.getOrNull(l.size / 2)?.let { wx += it } }
+        return (stops + roads + wx + a.last()).sortedBy { it.km }
     }
 }

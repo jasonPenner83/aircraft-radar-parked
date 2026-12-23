@@ -4,6 +4,7 @@ import com.jason.roadtrip.core.Geo
 import com.jason.roadtrip.core.StopKind
 import com.jason.roadtrip.core.LatLon
 import com.jason.roadtrip.core.Own
+import com.jason.roadtrip.core.RoadReport
 import com.jason.roadtrip.core.Turns
 import com.jason.roadtrip.core.Pace
 import com.jason.roadtrip.core.Planner
@@ -17,6 +18,7 @@ import com.jason.roadtrip.net.Along
 import com.jason.roadtrip.net.Forecast
 import com.jason.roadtrip.net.MapsShare
 import com.jason.roadtrip.net.Place
+import com.jason.roadtrip.net.Roads
 import com.jason.roadtrip.net.Router
 import com.jason.roadtrip.net.Search
 import org.json.JSONArray
@@ -481,5 +483,46 @@ class CoreTest {
         val v = TripJson.read(JSONObject(o.toString()))
         assertEquals(StopKind.NIGHT, v.vias.single().kind)
         assertTrue(v.route.turns.isEmpty())
+    }
+
+    private fun feature(type: String, c: JSONArray, vararg p: Pair<String, Any?>) = JSONObject().put("geometry", JSONObject().put("type", type).put("coordinates", c))
+        .put("properties", JSONObject().apply { p.forEach { put(it.first, it.second ?: JSONObject.NULL) } })
+
+    @Test fun roadReportsAreMatchedToTheRoute() {
+        val r = Fake.route()
+        fun line(a: Double, b: Double) = JSONArray((0..20).map { r.pointAt(a + (b - a) * it / 20).let { p -> JSONArray().put(p.lon).put(p.lat) } })
+        val x = r.pointAt(150.0)
+        val crossing = JSONArray((-10..10).map { JSONArray().put(x.lon).put(x.lat + it * .01) })
+        val cond = JSONObject().put("features", JSONArray(listOf(
+            feature("LineString", line(0.0, 100.0), "Primary_Condition" to "Bare", "Secondary_Conditions" to null, "RoadwayName" to "PTH 1", "LastUpdated" to "1800000000"),
+            feature("LineString", line(140.0, 100.0), "Primary_Condition" to "Partly Covered", "Secondary_Conditions" to "Ice", "RoadwayName" to "PTH 1", "LastUpdated" to "1800000000"),
+            feature("LineString", line(141.0, 180.0), "Primary_Condition" to "Partly Covered", "Secondary_Conditions" to "Loose Snow, Ice", "RoadwayName" to "PTH 1", "LastUpdated" to "1799990000"),
+            feature("LineString", crossing, "Primary_Condition" to "Closed"),
+            feature("LineString", line(200.0, 230.0), "Primary_Condition" to "Travel Not Recommended"),
+            feature("LineString", line(230.0, 250.0), "Primary_Condition" to "Report Not Available"),
+        )))
+        val at = r.pointAt(300.0)
+        val pt = JSONArray().put(at.lon).put(at.lat)
+        val ev = JSONObject().put("features", JSONArray(listOf(
+            feature("Point", pt, "EventType" to "closures", "Description" to "Road closed due to blowing snow", "RoadwayName" to "Hwy 1", "StartDate" to "1799999000"),
+            feature("Point", pt, "EventType" to "closures", "Description" to "Next month", "StartDate" to "1802592000"),
+            feature("Point", pt, "EventType" to "roadwork", "Description" to "Shoulder work"),
+        )))
+        val l = Roads.merge(Roads.parse(listOf(cond.toString(), ev.toString()), r, 1_800_000_000L))
+        assertEquals(listOf("Bare", "Partly Covered", "Travel Not Recommended", "Closure"), l.map { it.title })
+        assertEquals(listOf("Ice", "Loose Snow"), l[1].more)
+        assertEquals(100.0, l[1].from, .5)
+        assertEquals(180.0, l[1].to, .5)
+        assertEquals(listOf(Risk.OK, Risk.CAUTION, Risk.SEVERE, Risk.SEVERE), l.map { it.risk })
+        assertEquals(listOf(false, false, false, true), l.map { it.closed })
+        val p = RoadReport(1_800_000_000L, l, listOf("Alberta"))
+        assertTrue(p.summary(0.0, r.totalKm).contains("bare 100 km, partly covered 80 km"))
+        assertEquals(1_800_000_000L, Roads.time("1800000000000"))
+        // Kept with the trip, and carried to a new route.
+        val t = Fake.trip(1_800_000_000L).copy(report = p)
+        val u = TripJson.read(JSONObject(TripJson.write(t).toString()))
+        assertEquals(l, u.report!!.roads)
+        assertEquals(4, p.on(r, Fake.route()).roads.size)
+        assertEquals(listOf("Manitoba", "Saskatchewan"), Roads.along(r).map { it.name })
     }
 }
