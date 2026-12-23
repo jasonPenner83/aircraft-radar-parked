@@ -26,13 +26,14 @@ It's a Car App Library app in the navigation category, so unlike the parked apps
    road between those points is worked out again here, so drag the route where you care which way it goes.
    Google doesn't document that link format.
    Or use **Add a stop**; tap a stop of yours to sleep there, navigate to it or remove it.
+   Tap a planned fuel or break stop to skip it.
 2. Check **Fuel** and **Leave**, and set the truck's numbers once under **Settings**.
 3. Tap **Start drive**, then **Open in Google Maps** to get turn-by-turn with the same stops.
 4. Tap the fuel button on the car screen (or **Filled up** on the phone) after filling.
 
 Parked for an hour and a half at an overnight stop, the drive pauses itself. Tap **Start drive** in the morning.
 
-On the car screen, **Ahead** lists what's coming; tapping a stop opens it in Google Maps.
+On the car screen, **Ahead** lists what's coming; tap a planned stop to skip it or open it in Google Maps.
 
 ## How the numbers work
 
@@ -41,8 +42,29 @@ On the car screen, **Ahead** lists what's coming; tapping a stop opens it in Goo
 - The pace meter compares against holding the posted limit, only on stretches posted 80 km/h or more.
 - Arrival times use normal road speeds plus the planned stops. There's **no live traffic** and no road
   closures; Google Maps has those.
-- Fuel level comes from the truck if Sync 3 shares it, and is otherwise estimated from distance and speed.
+- Fuel level comes from the truck if Sync 3 shares it. Otherwise it's estimated from distance and speed,
+  and corrected whenever Home Assistant passes on the truck's own reading (see below).
+- For a trip more than 12 hours away the plan assumes a full tank at the start, whatever is in it today.
+- A skipped break counts as taken, so the next one is timed from there.
 - A stop of ten minutes counts as a break.
+
+## Fuel level from Home Assistant
+
+A Ford integration in Home Assistant knows the tank level, a little late: the truck reports around key on
+and key off. An automation sends it to the phone through the companion app, so Road Trip needs no login
+and no VPN:
+
+```yaml
+action: notify.mobile_app_<phone>
+data:
+  message: command_broadcast_intent
+  data:
+    ttl: 7200  # a late reading is still useful after a dead zone
+    priority: high
+    intent_package_name: com.jason.roadtrip
+    intent_action: com.jason.roadtrip.FUEL
+    intent_extras: "pct:{{ level }},at:{{ reported_at_epoch_seconds }}"
+```
 
 ## Data
 

@@ -66,6 +66,15 @@
             android:exported="false"
             android:foregroundServiceType="location" />
 
+        <!-- The truck's fuel level, sent by Home Assistant's companion app. -->
+        <receiver
+            android:name=".FuelReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.jason.roadtrip.FUEL" />
+            </intent-filter>
+        </receiver>
+
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
             android:authorities="${applicationId}.shizuku"

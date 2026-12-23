@@ -36,17 +36,37 @@ class AheadScreen(ctx: CarContext) : Screen(ctx) {
                     Ahead.Kind.ARRIVE -> R.drawable.ic_flag
                     else -> R.drawable.ic_cloud
                 }), Row.IMAGE_TYPE_ICON)
-            if (i.nav != null) row.setOnClickListener { navigate(i.nav, i.name) }
+            if (i.stop != null) row.setBrowsable(true).setOnClickListener { screenManager.push(StopScreen(carContext, i)) }
+            else if (i.nav != null) row.setOnClickListener { navigate(carContext, i.nav, i.name) }
             list.addItem(row.build())
         }
-        return ListTemplate.Builder().setTitle("Ahead (tap a stop to navigate)").setHeaderAction(Action.BACK)
+        return ListTemplate.Builder().setTitle("Ahead").setHeaderAction(Action.BACK)
             .setSingleList(list.build()).build()
     }
 
-    private fun navigate(p: LatLon, name: String) {
-        runCatching { carContext.startCarApp(DriveService.navIntent(p, name)) }.onFailure {
-            CarToast.makeText(carContext, "Couldn't open navigation", CarToast.LENGTH_SHORT).show()
-        }
+}
+
+private fun navigate(c: CarContext, p: LatLon, name: String) {
+    runCatching { c.startCarApp(DriveService.navIntent(p, name)) }.onFailure {
+        CarToast.makeText(c, "Couldn't open navigation", CarToast.LENGTH_SHORT).show()
+    }
+}
+
+/** One planned stop: go there, or push on without it. */
+class StopScreen(ctx: CarContext, private val i: Ahead.Item) : Screen(ctx) {
+    override fun onGetTemplate(): Template {
+        val list = ItemList.Builder()
+        val s = i.stop
+        if (i.nav != null && s?.real == true) list.addItem(Row.Builder().setTitle("Navigate there")
+            .setImage(icon(R.drawable.ic_nav), Row.IMAGE_TYPE_ICON)
+            .setOnClickListener { navigate(carContext, i.nav, i.name) }.build())
+        if (s != null) list.addItem(Row.Builder().setTitle("Skip this stop").addText(Ahead.skipText(s))
+            .setOnClickListener {
+                TripEngine.skip(s)
+                CarToast.makeText(carContext, "Stop skipped", CarToast.LENGTH_SHORT).show()
+                screenManager.popToRoot()
+            }.build())
+        return ListTemplate.Builder().setTitle(i.name).setHeaderAction(Action.BACK).setSingleList(list.build()).build()
     }
 }
 

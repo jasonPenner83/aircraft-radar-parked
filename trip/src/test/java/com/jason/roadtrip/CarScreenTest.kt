@@ -12,6 +12,7 @@ import androidx.lifecycle.Lifecycle
 import com.jason.roadtrip.car.AheadScreen
 import com.jason.roadtrip.car.FindScreen
 import com.jason.roadtrip.car.MapScreen
+import com.jason.roadtrip.car.StopScreen
 import com.jason.roadtrip.core.LatLon
 import com.jason.roadtrip.core.Settings
 import com.jason.roadtrip.render.CarLayout
@@ -143,6 +144,82 @@ class CarScreenTest {
         assertTrue("nagging: $a", a.size <= 6)
         assertTrue(TripEngine.fuelPct()!! > 20)
         assertTrue(TripEngine.gainedSec > 60)
+    }
+
+    @Test fun theTruckReportsItsFuelThroughHomeAssistant() {
+        val f = Fake.trip(now)
+        val r = f.route
+        fun send(pct: Any, at: Any) = FuelReceiver().onReceive(app, android.content.Intent(FuelReceiver.ACTION).apply {
+            when (pct) { is Int -> putExtra("pct", pct); else -> putExtra("pct", pct.toString()) }
+            when (at) { is Long -> putExtra("at", at); else -> putExtra("at", at.toString()) }
+        })
+        val base = now
+        TripEngine.setForTest(f, Settings(), 87.0, 0.0, true, r.pointAt(0.0), Double.NaN)
+        send(50, base - 60)
+        assertEquals(50.0, TripEngine.fuelPct()!!, .1)
+        assertEquals(base - 60, TripEngine.truckAt)
+        send("80", (base - 600).toString()) // older than the last one
+        assertEquals(50.0, TripEngine.fuelPct()!!, .1)
+        send("nonsense", base)
+        send(140, base)
+        assertEquals(50.0, TripEngine.fuelPct()!!, .1)
+        // A reading taken 40 km ago arrives now: what was burned since comes off it.
+        for (i in 0..50) {
+            TripEngine.wallClock = { base + i * 30L }
+            val p = r.pointAt(i * .8)
+            TripEngine.onFix(Location("gps").apply {
+                latitude = p.lat; longitude = p.lon; speed = 26.7f
+                elapsedRealtimeNanos = 20_000_000_000_000_000L + i * 30_000_000_000L
+            })
+        }
+        val est = TripEngine.fuelPct()!!
+        assertTrue(est in 42.0..47.0)
+        send("50.0", base + 1)
+        assertEquals(est, TripEngine.fuelPct()!!, .5)
+        // Filling up by hand beats a reading from before it.
+        TripEngine.filledUp()
+        send(40, base + 100)
+        assertEquals(100.0, TripEngine.fuelPct()!!, .1)
+        // Planning for another day doesn't start from today's level, until that day comes.
+        val t = Fake.trip(now)
+        TripEngine.setForTest(Trip(t.dest, now + 5 * 86400, t.route, t.pois, t.towns, t.wx, t.wxAt), Settings(), 87.0, 0.0, false, r.pointAt(0.0), Double.NaN)
+        send(16, now)
+        assertEquals(100.0, TripEngine.fuelPct()!!, .1)
+        TripEngine.setDepart(now + 3600)
+        assertEquals(16.0, TripEngine.fuelPct()!!, .1)
+        TripEngine.wallClock = { System.currentTimeMillis() / 1000 }
+    }
+
+    @Test fun aSkippedStopStaysSkippedOnTheRoad() {
+        val f = Fake.trip(now)
+        val r = f.route
+        TripEngine.setForTest(f, Settings(), 87.0, 0.0, true, r.pointAt(0.0), Double.NaN)
+        val first = TripEngine.plan!!.stops.first { it.rest }
+        val c = TestCarContext.createCarContext(app)
+        val item = Ahead.all(TripEngine).first { it.stop === first }
+        val rows = (StopScreen(c, item).onGetTemplate() as ListTemplate).singleList!!.items
+        assertEquals(2, rows.size)
+        TripEngine.skip(first)
+        val alerts = ArrayList<String>()
+        TripEngine.onAlert = { alerts += it.title }
+        val base = now
+        var i = 0
+        var km = 0.0
+        while (km < first.km + 60) {
+            i++
+            km += .82
+            TripEngine.wallClock = { base + i * 25L }
+            val p = r.pointAt(km)
+            TripEngine.onFix(Location("gps").apply {
+                latitude = p.lat; longitude = p.lon; speed = 32.8f
+                elapsedRealtimeNanos = 30_000_000_000_000_000L + i * 25_000_000_000L
+            })
+        }
+        TripEngine.wallClock = { System.currentTimeMillis() / 1000 }
+        TripEngine.onAlert = null
+        assertTrue("$alerts", alerts.none { it.startsWith("Break in") || it == "Time for a break" })
+        assertTrue(TripEngine.sinceBreakSec < 3600)
+        TripEngine.endDrive()
     }
 
     @Test fun parkingForTheNightPausesTheDriveAndMorningCarriesOn() {

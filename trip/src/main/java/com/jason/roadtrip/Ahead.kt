@@ -3,6 +3,7 @@ package com.jason.roadtrip
 import com.jason.roadtrip.core.Itinerary
 import com.jason.roadtrip.core.LatLon
 import com.jason.roadtrip.core.Risk
+import com.jason.roadtrip.core.Stop
 import com.jason.roadtrip.core.Wx
 import com.jason.roadtrip.core.WxPoint
 
@@ -13,12 +14,17 @@ object Ahead {
     class Item(
         val kind: Kind, val km: Double, val time: String, val name: String,
         val title: String, val detail: String, val wx: Wx?, val nav: LatLon?,
+        /** The planned fuel or break stop behind this line, which can be skipped. */
+        val stop: Stop? = null,
     )
 
     /** "40 min to spare", "12 min late", or null when there's no set time. */
     fun spareText(p: Itinerary): String? = p.spare?.let {
         if (it >= 0) "${TripEngine.hm(it.toDouble())} to spare" else "${TripEngine.hm(-it.toDouble())} late"
     }
+
+    /** What skipping does. */
+    fun skipText(s: Stop) = if (s.fuel) "Fuel moves to another station if you still need it" else "The next break is timed from here"
 
     private fun wxText(x: Wx) = buildString {
         append(x.temp).append(", ").append(x.label)
@@ -49,7 +55,7 @@ object Ahead {
             bits += "${s.minutes} min stop"
             if (s.fuel && s.open24) bits += "open 24 h"
             out += Item(if (s.fuel) Kind.FUEL else Kind.BREAK, s.km, time, name, "$time  $name",
-                "${s.kind}, ${bits.joinToString(", ")}", t.wxNear(s.km)?.at(s.eta), LatLon(s.lat, s.lon))
+                "${s.kind}, ${bits.joinToString(", ")}", t.wxNear(s.km)?.at(s.eta), LatLon(s.lat, s.lon), s)
         }
         for (v in t.vias) {
             if (!v.stop || v.night || v.km < e.kmNow) continue

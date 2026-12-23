@@ -8,6 +8,8 @@ import com.jason.roadtrip.core.Planner
 import com.jason.roadtrip.core.Risk
 import com.jason.roadtrip.core.Route
 import com.jason.roadtrip.core.Settings
+import com.jason.roadtrip.core.Skip
+import com.jason.roadtrip.core.Stop
 import com.jason.roadtrip.core.WxPoint
 import com.jason.roadtrip.net.Along
 import com.jason.roadtrip.net.Forecast
@@ -301,6 +303,40 @@ class CoreTest {
         assertTrue(late.spare!! < 0)
     }
 
+    private fun skipOf(x: Stop) = Skip(x.km, x.lat, x.lon, x.rest, x.fuel)
+
+    @Test fun skippingABreakPushesThrough() {
+        val r = straight(500.0) // five hours, breaks every two
+        val pois = (1..9).map { Fake.poi(r, it * 50.0, "S$it") }
+        fun plan(k: List<Skip>, from: Double = 0.0, since: Double = 0.0) =
+            Planner.plan(r, pois, emptyList(), from, now, 87.0, since, s, skips = k)
+        val a = plan(emptyList())
+        assertEquals(2, a.stops.size)
+        val last = a.stops.last()
+        val b = plan(listOf(skipOf(last).copy(fuel = false)))
+        assertEquals(listOf(a.stops[0].km), b.stops.map { it.km })
+        assertEquals(a.arrival - last.minutes * 60L, b.arrival, 2)
+        // Skipping the first times the next one from there instead of offering a stop just past it.
+        val first = a.stops[0]
+        val c = plan(listOf(skipOf(first).copy(fuel = false)))
+        assertTrue(c.stops.toString(), c.stops.none { it.rest && it.km < first.km + 140 })
+        // Still holds when the break is already overdue on the way there.
+        val d = plan(listOf(skipOf(first).copy(fuel = false)), first.km - 20, 8000.0)
+        assertTrue(d.stops.none { it.rest && it.km < first.km + 140 })
+    }
+
+    @Test fun skippingFuelMovesItToAnotherStation() {
+        val r = straight(900.0)
+        val pois = (1..17).map { Fake.poi(r, it * 50.0, "S$it") }
+        val a = Planner.plan(r, pois, emptyList(), 0.0, now, 87.0, 0.0, s)
+        val f = a.stops.first { it.fuel }
+        val b = Planner.plan(r, pois, emptyList(), 0.0, now, 87.0, 0.0, s, skips = listOf(skipOf(f)))
+        assertTrue(b.stops.none { it.name == f.name })
+        assertTrue(b.stops.any { it.fuel })
+        assertTrue(b.stops.all { it.arrivePct >= 19 })
+        assertTrue(b.warnings.toString(), b.warnings.isEmpty())
+    }
+
     @Test fun leaveByWorksBackFromTheDeadline() {
         val p = Planner.plan(straight(150.0), emptyList(), emptyList(), 0.0, now, 87.0, 0.0, s, arriveBy = now + 4 * 3600)
         assertEquals(now + 4 * 3600 - 1800 - 5400, p.leaveBy!!, 2)
@@ -322,7 +358,7 @@ class CoreTest {
     }
 
     @Test fun tripSurvivesSaving() {
-        val t = Fake.trip(now).let { Trip(it.dest, it.departEpoch, it.route, it.pois, it.towns, it.wx, it.wxAt, vias = listOf(Via("Lunch", 49.8, -99.9, true, 205.0, night = true)), arriveBy = 1234) }
+        val t = Fake.trip(now).let { Trip(it.dest, it.departEpoch, it.route, it.pois, it.towns, it.wx, it.wxAt, vias = listOf(Via("Lunch", 49.8, -99.9, true, 205.0, night = true)), arriveBy = 1234, skips = listOf(Skip(50.0, 1.0, 2.0, true, false))) }
         t.route.limit.fill(Double.NaN, 100, 120)
         val u = TripJson.read(JSONObject(TripJson.write(t).toString()))
         assertEquals(t.route.totalSec, u.route.totalSec, 1.0)
@@ -333,6 +369,7 @@ class CoreTest {
         assertEquals(t.pois, u.pois)
         assertEquals(t.vias, u.vias)
         assertEquals(1234L, u.arriveBy)
+        assertEquals(t.skips, u.skips)
         assertTrue(TripJson.read(TripJson.write(t).apply { remove("vias") }).vias.isEmpty())
     }
 }

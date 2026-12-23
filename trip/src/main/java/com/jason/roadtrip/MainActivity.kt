@@ -37,6 +37,7 @@ import com.jason.roadtrip.core.LatLon
 import com.jason.roadtrip.core.Risk
 import com.jason.roadtrip.core.Settings
 import com.jason.roadtrip.core.Sky
+import com.jason.roadtrip.core.Stop
 import com.jason.roadtrip.core.Wx
 import com.jason.roadtrip.net.MapsShare
 import com.jason.roadtrip.net.Place
@@ -249,7 +250,7 @@ class MainActivity : Activity() {
         map.invalidate()
         val e = TripEngine
         // Rebuild the list only when something in it changed, not on every GPS fix.
-        val key = "${e.busy}|${e.error}|${e.driving}|${e.trip?.hashCode()}|${e.plan?.hashCode()}|${e.wxNow}|${e.fuelPct()?.toInt()}|${e.recents.size}"
+        val key = "${e.busy}|${e.error}|${e.driving}|${e.trip?.hashCode()}|${e.plan?.hashCode()}|${e.wxNow}|${e.fuelPct()?.toInt()}|${e.truckAt}|${e.recents.size}"
         if (key == lastKey) return
         lastKey = key
         body.removeAllViews()
@@ -288,6 +289,7 @@ class MainActivity : Activity() {
             button("Add a stop", false) { startAddingStop() },
             button(if (t.arriveBy > 0) "By ${e.time(t.arriveBy, t.offsetAt(t.route.totalKm))}" else "Arrive by…", false) { arriveDialog() },
         ).pad(0, 8, 0, 14))
+        fuelText()?.let { body.addView(label(it, 13f, Ink.DIM).pad(0, 0, 0, 12)) }
         Ahead.spareText(p)?.let { spare ->
             val leave = p.leaveBy?.takeIf { !e.driving && it > e.now() }
                 ?.let { " Leave by ${e.time(it, t.offsetAt(e.kmNow))} to keep half an hour in hand." } ?: ""
@@ -299,8 +301,19 @@ class MainActivity : Activity() {
         for (w in p.warnings) body.addView(note(w, Ink.AMBER))
         for (g in t.gaps) body.addView(note(g, Ink.DIM))
         for (i in Ahead.forPhone(e)) body.addView(item(i))
+        val skipped = t.skips.count { it.km > e.kmNow }
+        if (skipped > 0) body.addView(button("Put back ${if (skipped == 1) "the skipped stop" else "$skipped skipped stops"}", false) { e.unskip() },
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
         body.addView(label("Weather: Open-Meteo.com. Map, stations and speed limits: © OpenStreetMap contributors. Routes: Valhalla and OSRM by FOSSGIS. " +
             "Stations and limits can be out of date; signs win.", 12f, Ink.DIM).pad(0, 14, 0, 0))
+    }
+
+    /** Where the fuel level comes from, so a surprising number can be judged. */
+    private fun fuelText(): String? {
+        val e = TripEngine
+        return if (e.later()) "Assumes ${e.fuelPct()?.toInt()}% in the tank when you leave. Tap Fuel to change that."
+        else if (e.truckAt > 0) "The truck reported its fuel at ${e.time(e.truckAt, java.util.TimeZone.getDefault().getOffset(e.truckAt * 1000) / 1000)}. Driving since then is estimated."
+        else null
     }
 
     private fun empty() {
@@ -328,7 +341,7 @@ class MainActivity : Activity() {
             background = ripple(null)
             val go = { open("https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=${i.nav.lat},${i.nav.lon}") }
             val own = i.kind == Ahead.Kind.STOP || i.kind == Ahead.Kind.NIGHT
-            setOnClickListener { if (own) stopDialog(i, go) else go() }
+            setOnClickListener { if (own) stopDialog(i, go) else if (i.stop != null) skipDialog(i, i.stop, go) else go() }
         }
     }
 
@@ -405,6 +418,12 @@ class MainActivity : Activity() {
                     else -> TripEngine.removeStop(at)
                 }
             }.show()
+    }
+
+    private fun skipDialog(i: Ahead.Item, s: Stop, go: () -> Unit) {
+        AlertDialog.Builder(this).setTitle(i.name)
+            .setItems(arrayOf("Navigate there", "Skip this stop\n${Ahead.skipText(s)}")) { _, w -> if (w == 0) go() else TripEngine.skip(s) }
+            .show()
     }
 
     /** The time picked is local time at the destination. */

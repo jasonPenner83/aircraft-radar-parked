@@ -17,6 +17,8 @@ import com.jason.roadtrip.core.Poi
 import com.jason.roadtrip.core.Risk
 import com.jason.roadtrip.core.Route
 import com.jason.roadtrip.core.Settings
+import com.jason.roadtrip.core.Skip
+import com.jason.roadtrip.core.Stop
 import com.jason.roadtrip.core.Town
 import com.jason.roadtrip.core.WxPoint
 import com.jason.roadtrip.net.Along
@@ -49,12 +51,13 @@ class Trip(
     val gaps: List<String> = emptyList(),
     val vias: List<Via> = emptyList(),
     val arriveBy: Long = 0,
+    val skips: List<Skip> = emptyList(),
 ) {
     fun copy(
         pois: List<Poi> = this.pois, towns: List<Town> = this.towns, wx: List<WxPoint> = this.wx,
         wxAt: Long = this.wxAt, gaps: List<String> = this.gaps, departEpoch: Long = this.departEpoch,
-        vias: List<Via> = this.vias, arriveBy: Long = this.arriveBy,
-    ) = Trip(dest, departEpoch, route, pois, towns, wx, wxAt, gaps, vias, arriveBy)
+        vias: List<Via> = this.vias, arriveBy: Long = this.arriveBy, skips: List<Skip> = this.skips,
+    ) = Trip(dest, departEpoch, route, pois, towns, wx, wxAt, gaps, vias, arriveBy, skips)
 
     fun wxNear(km: Double) = wx.minByOrNull { kotlin.math.abs(it.km - km) }
     fun offsetAt(km: Double): Int =
@@ -92,6 +95,13 @@ object TripEngine {
     var kmNow = 0.0; private set
     var fuelL = Double.NaN; private set
     var fuelFromTruck = false; private set
+    /** When the truck last reported its level through Home Assistant; 0 if it hasn't, or you've set it by hand since. */
+    var truckAt = 0L; private set
+    /** What to assume is in the tank when leaving on a later day. */
+    private var startPct = 100.0
+    private var fuelSetAt = 0L
+    private var usedL = 0.0
+    private val usedLog = ArrayDeque<Pair<Long, Double>>()
     var sinceBreakSec = 0.0; private set
     var pace: Pace? = null; private set
 
@@ -150,6 +160,7 @@ object TripEngine {
             try {
                 val route = Router.route(listOf(start) + vias.map { LatLon(it.lat, it.lon) } + LatLon(dest.lat, dest.lon))
                 var at = 0.0
+                val keep = trip?.takeIf { it.dest == dest }?.skips ?: emptyList()
                 val placed = vias.map { v ->
                     at = route.firstPass(LatLon(v.lat, v.lon), at)
                     v.copy(km = at)
@@ -161,7 +172,10 @@ object TripEngine {
                     }
                     alerted.clear()
                     lastFuelAlertKm = NEVER
-                    trip = Trip(dest, if (depart > 0) depart else now(), route, vias = placed, arriveBy = arriveBy)
+                    trip = Trip(dest, if (depart > 0) depart else now(), route, vias = placed, arriveBy = arriveBy, skips = keep.mapNotNull { k ->
+                        val at = route.snap(LatLon(k.lat, k.lon))
+                        if (at.offKm < 10 && at.km > 0) k.copy(km = at.km) else null
+                    })
                     kmNow = 0.0
                     if (fuelL.isNaN()) fuelL = settings.tankL
                     recents = (listOf(dest) + recents.filter { it.name != dest.name || it.detail != dest.detail }).take(8)
@@ -260,16 +274,42 @@ object TripEngine {
     private fun replan() {
         val t = trip ?: return
         val start = if (driving) now() else maxOf(t.departEpoch, now())
-        val fuel = if (fuelL.isNaN()) settings.tankL else fuelL
+        val fuel = if (later()) settings.tankL * startPct / 100 else if (fuelL.isNaN()) settings.tankL else fuelL
         plan = Planner.plan(t.route, t.pois, t.towns, kmNow, start, fuel, sinceBreakSec, settings,
-            nights(t), t.arriveBy)
+            nights(t), t.arriveBy, t.skips)
         lastPlan = now()
+    }
+
+    /**
+     * True while planning a trip for another day. What's in the tank today says nothing about then,
+     * so the plan assumes a fill-up before leaving until the day comes.
+     */
+    fun later(): Boolean {
+        val t = trip ?: return false
+        return !driving && kmNow < 1 && t.departEpoch - now() > 12 * 3600
     }
 
     // ---- choices ----
 
+    /** Leaves a planned stop out. A break just goes; fuel moves to another station if it's still needed. */
+    fun skip(s: Stop) {
+        trip = trip?.let { it.copy(skips = it.skips + Skip(s.km, s.lat, s.lon, s.rest, s.fuel)) }
+        replan()
+        save()
+        changed()
+        coverWx()
+    }
+
+    fun unskip() {
+        trip = trip?.copy(skips = emptyList())
+        replan()
+        save()
+        changed()
+        coverWx()
+    }
+
     fun updateSettings(s: Settings) {
-        val pct = fuelPct()
+        val pct = if (fuelL.isNaN()) null else fuelL / settings.tankL * 100
         settings = s
         if (pct != null) fuelL = s.tankL * pct / 100
         replan()
@@ -278,7 +318,10 @@ object TripEngine {
     }
 
     fun setFuelPct(pct: Double) {
-        fuelL = settings.tankL * pct.coerceIn(0.0, 100.0) / 100
+        if (later()) startPct = pct.coerceIn(0.0, 100.0) else {
+            fuelL = settings.tankL * pct.coerceIn(0.0, 100.0) / 100
+            byHand()
+        }
         replan()
         save()
         changed()
@@ -336,10 +379,16 @@ object TripEngine {
         // A trip planned from somewhere else keeps its own starting point until the drive begins.
         planTrip(t.dest, t.departEpoch, if (driving || kmNow > 0) null else t.route.pts.first(), vias, t.arriveBy)
 
-    fun fuelPct(): Double? = if (fuelL.isNaN()) null else fuelL / settings.tankL * 100
+    private fun byHand() {
+        fuelSetAt = now()
+        truckAt = 0
+    }
+
+    fun fuelPct(): Double? = if (later()) startPct else if (fuelL.isNaN()) null else fuelL / settings.tankL * 100
 
     fun filledUp() {
         fuelL = settings.tankL
+        byHand()
         lastFuelAlertKm = NEVER
         replan()
         save()
@@ -351,6 +400,20 @@ object TripEngine {
         if (pct !in 1.0..100.0) return
         fuelFromTruck = true
         fuelL = settings.tankL * pct / 100
+    }
+
+    /**
+     * The truck's own level, sent on by Home Assistant. It arrives late and only around key on and
+     * key off, so what was burned since [at] comes off it, and driving is estimated until the next one.
+     */
+    fun truckReading(pct: Double, at: Long) {
+        if (fuelFromTruck || pct !in 0.0..100.0 || at <= maxOf(truckAt, fuelSetAt) || at > now() + 300) return
+        val then = usedLog.lastOrNull { it.first <= at }?.second ?: usedLog.firstOrNull()?.second ?: usedL
+        fuelL = (settings.tankL * pct / 100 - (usedL - then)).coerceAtLeast(0.0)
+        truckAt = at
+        replan()
+        save()
+        changed()
     }
 
     fun toggleWx() {
@@ -487,7 +550,7 @@ object TripEngine {
                 if (bed != null && stoppedSec >= 5400) {
                     // Counted from when the truck parked, so the morning doesn't slip as the evening goes on.
                     val go = Planner.plan(
-                        r, t.pois, t.towns, kmNow, now() - stoppedSec.toLong(), fuelL, 0.0, settings, nights(t), t.arriveBy,
+                        r, t.pois, t.towns, kmNow, now() - stoppedSec.toLong(), fuelL, 0.0, settings, nights(t), t.arriveBy, t.skips,
                     ).stops.firstOrNull { it.night }?.let { it.eta + it.minutes * 60L } ?: 0
                     trip = t.copy(
                         departEpoch = maxOf(go, now()),
@@ -507,6 +570,12 @@ object TripEngine {
         if (r.totalKm - kmNow < 0.5 && s.offKm < 0.5) {
             endDrive()
             return
+        }
+        // Passing a skipped break counts as having taken it.
+        if (t.skips.any { it.rest && it.km <= kmNow }) {
+            sinceBreakSec = 0.0
+            lastBreakAlert = NEVER
+            trip = t.copy(skips = t.skips.map { if (it.km <= kmNow) it.copy(rest = false) else it })
         }
         pace = if (kmh > 60) Pace.of(r, kmNow, speed, r.limitAt(kmNow), fuelL, settings, dayEnd()) else null
         if (now() - lastPlan >= 20) {
@@ -528,7 +597,11 @@ object TripEngine {
 
     private fun burn(r: Route, d: Double, kmh: Double, dt: Double) {
         val v = if (kmh.isNaN()) 90.0 else kmh
-        if (!fuelFromTruck) fuelL = (fuelL - d * settings.per100At(v) / 100).coerceAtLeast(0.0)
+        val l = d * settings.per100At(v) / 100
+        usedL += l
+        if (usedLog.isEmpty() || now() - usedLog.last().first >= 30) usedLog.addLast(now() to usedL)
+        if (usedLog.size > 1500) usedLog.removeFirst()
+        if (!fuelFromTruck) fuelL = (fuelL - l).coerceAtLeast(0.0)
         val lim = r.limitAt(kmNow)
         if (!lim.isNaN() && lim >= 80 && v > lim && dt in 0.1..30.0) {
             gainedSec += d / lim * 3600 - d / v * 3600
@@ -567,14 +640,15 @@ object TripEngine {
                 else onAlert?.invoke(Alert(1, "Fuel in ${away.toInt().coerceAtLeast(1)} km", "$where. About ${fuelPct()?.toInt()}% left.$more", R.drawable.ic_fuel, at))
                 if (next.rest) lastBreakAlert = sinceBreakSec
             } else if (next.rest && !next.fuel && (next.real || next.town.isNotEmpty()) && away <= 20 && sinceBreakSec - lastBreakAlert > 1800) {
-                onAlert?.invoke(Alert(2, "Break in ${away.toInt().coerceAtLeast(1)} km", "$where. You've driven ${hm(sinceBreakSec)}.", R.drawable.ic_cup, at))
+                onAlert?.invoke(Alert(2, "Break in ${away.toInt().coerceAtLeast(1)} km", "$where. ${hm(sinceBreakSec)} since the last one.", R.drawable.ic_cup, at))
                 lastBreakAlert = sinceBreakSec
             }
         }
         val due = settings.breakEveryMin * 60.0
-        if (sinceBreakSec > due && sinceBreakSec - lastBreakAlert > 1800) {
+        val pushing = t.skips.any { it.rest && it.km - kmNow in 0.0..Planner.SKIP_KM }
+        if (!pushing && sinceBreakSec > due && sinceBreakSec - lastBreakAlert > 1800) {
             lastBreakAlert = sinceBreakSec
-            onAlert?.invoke(Alert(2, "Time for a break", "You've driven ${hm(sinceBreakSec)} without one.", R.drawable.ic_cup, null))
+            onAlert?.invoke(Alert(2, "Time for a break", "${hm(sinceBreakSec)} since the last one you took or skipped.", R.drawable.ic_cup, null))
         }
         val hereRisk = t.wxNear(kmNow)?.at(now())?.risk ?: Risk.OK
         for (w in t.wx) {
@@ -596,7 +670,8 @@ object TripEngine {
         prefs.edit()
             .putString("live", JSONObject().put("driving", driving).put("km", kmNow)
                 .put("fuel", if (fuelL.isNaN()) -1.0 else fuelL).put("since", sinceBreakSec).put("at", now())
-                .put("gained", gainedSec).put("burned", burnedL).toString())
+                .put("gained", gainedSec).put("burned", burnedL)
+                .put("start", startPct).put("truckAt", truckAt).put("setAt", fuelSetAt).toString())
             .apply()
         if (light) return
         prefs.edit()
@@ -632,6 +707,9 @@ object TripEngine {
         runCatching {
             val l = JSONObject(prefs.getString("live", null) ?: return@runCatching)
             l.getDouble("fuel").let { if (it >= 0) fuelL = it }
+            startPct = l.optDouble("start", 100.0)
+            truckAt = l.optLong("truckAt")
+            fuelSetAt = l.optLong("setAt")
             // Pick a drive back up only if it was running recently.
             val age = now() - l.getLong("at")
             if (trip != null && age < 48 * 3600) {
@@ -660,6 +738,12 @@ object TripEngine {
         sinceBreakSec = 0.0
         gainedSec = 0.0
         burnedL = 0.0
+        startPct = 100.0
+        fuelFromTruck = false
+        truckAt = 0
+        fuelSetAt = 0
+        usedL = 0.0
+        usedLog.clear()
         replan()
         pace = t?.let { Pace.of(it.route, km, kmh, it.route.limitAt(km), fuel, s, dayEnd()) }
         changed()

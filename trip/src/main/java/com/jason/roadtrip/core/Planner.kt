@@ -68,6 +68,9 @@ data class Stop(
 /** A place on the route to sleep. [offsetSec] is its time zone, for a sensible morning start. */
 data class Night(val km: Double, val name: String, val lat: Double, val lon: Double, val offsetSec: Int)
 
+/** A planned stop the driver doesn't want: [rest] skips a break there, [fuel] rules out that station. */
+data class Skip(val km: Double, val lat: Double, val lon: Double, val rest: Boolean, val fuel: Boolean)
+
 /** The plan from where the truck is now to the destination. */
 class Itinerary(
     val route: Route,
@@ -100,6 +103,8 @@ object Planner {
     private const val COMBINE_KM = 45.0
     private const val BREAK_EARLY_KM = 50.0
     private const val BREAK_LATE_KM = 15.0
+    /** How far past a due break a skipped one can be and still stand in for it. */
+    const val SKIP_KM = 60.0
 
     /** Time kept in hand when working back from an arrive-by time: half an hour for the unexpected. */
     const val CUSHION = 1800L
@@ -120,23 +125,28 @@ object Planner {
         s: Settings,
         nights: List<Night> = emptyList(),
         arriveBy: Long = 0,
+        skips: List<Skip> = emptyList(),
     ): Itinerary {
         val stops = ArrayList<Stop>()
         val warnings = ArrayList<String>()
+        val noBreak = skips.filter { it.rest }.map { it.km }.sorted()
+        val noFuel = skips.filter { it.fuel }
+        @Suppress("NAME_SHADOWING")
+        val pois = pois.filter { p -> noFuel.none { it.lat == p.lat && it.lon == p.lon } }
         val ahead = nights.filter { it.km > fromKm && it.km < route.totalKm }.sortedBy { it.km }
         var pos = fromKm
         var start = startEpoch
         var fuel = fuelL
         var awake = sinceBreakSec
         for ((i, n) in ahead.withIndex()) {
-            val day = leg(route, pois, towns, pos, n.km, start, fuel, awake, s)
+            val day = leg(route, pois, towns, pos, n.km, start, fuel, awake, s, noBreak)
             stops += day.stops
             warnings += day.warnings
             fuel = day.fuel
             val eta = day.end
             var go = morning(eta, n.offsetSec, 8)
             if (arriveBy > 0 && i == ahead.size - 1) {
-                val rest = leg(route, pois, towns, n.km, route.totalKm, 0, fuel, 0.0, s).end
+                val rest = leg(route, pois, towns, n.km, route.totalKm, 0, fuel, 0.0, s, noBreak).end
                 val latest = arriveBy - CUSHION - rest
                 go = min(latest, morning(eta, n.offsetSec, 10))
                 if (go < eta + HOUR) {
@@ -155,7 +165,7 @@ object Planner {
             pos = n.km
             awake = 0.0
         }
-        val last = leg(route, pois, towns, pos, route.totalKm, start, fuel, awake, s)
+        val last = leg(route, pois, towns, pos, route.totalKm, start, fuel, awake, s, noBreak)
         return Itinerary(
             route, fromKm, startEpoch, stops + last.stops, (route.totalKm - fromKm) * s.per100 / 100,
             (last.fuel / s.tankL * 100).toInt(), (warnings + last.warnings).distinct(), arriveBy,
@@ -183,6 +193,7 @@ object Planner {
         fuelL: Double,
         sinceBreakSec: Double,
         s: Settings,
+        noBreak: List<Double>,
     ): Leg {
         val lPerKm = s.per100 / 100
         val stops = ArrayList<Stop>()
@@ -193,6 +204,7 @@ object Planner {
         var clock = startEpoch
         var awake = sinceBreakSec
         val breakSec = s.breakEveryMin * 60.0
+        val skip = noBreak.filter { it > fromKm && it < end }.toMutableList()
 
         while (stops.size < 40) {
             // Keep offering the stop you're pulling up to; between planned stops, leave some road.
@@ -204,6 +216,13 @@ object Planner {
             // Skip a break that would land in the last stretch of the drive.
             val needBreak = route.secAt(end) - route.secAt(pos) > (breakSec - awake) + breakSec * 0.2
             if (!needFuel && !needBreak) break
+            // A skipped break counts as taken: the clock to the next one starts from there.
+            val skipped = if (needBreak) skip.firstOrNull { it > pos && it <= breakKm + SKIP_KM } else null
+            if (skipped != null) {
+                skip.remove(skipped)
+                awake = route.secAt(pos) - route.secAt(skipped)
+                continue
+            }
 
             val breakTarget = if (needBreak) max(breakKm, pos + 1) else Double.MAX_VALUE
             val fuelTarget = if (needFuel) toReserve else Double.MAX_VALUE

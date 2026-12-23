@@ -3,6 +3,7 @@ package com.jason.roadtrip
 import com.jason.roadtrip.core.Geo
 import com.jason.roadtrip.core.Poi
 import com.jason.roadtrip.core.Route
+import com.jason.roadtrip.core.Skip
 import com.jason.roadtrip.core.Town
 import com.jason.roadtrip.core.Wx
 import com.jason.roadtrip.core.WxPoint
@@ -28,6 +29,7 @@ object TripJson {
             .put("limits", lim).put("wxAt", t.wxAt).put("gaps", JSONArray(t.gaps))
             .put("vias", JSONArray(t.vias.map { JSONArray().put(it.name).put(it.lat).put(it.lon).put(it.stop).put(it.km).put(it.night) }))
             .put("by", t.arriveBy)
+            .put("skips", JSONArray(t.skips.map { JSONArray().put(it.km).put(it.lat).put(it.lon).put(it.rest).put(it.fuel) }))
             .put("pois", JSONArray(t.pois.map {
                 JSONArray().put(it.km).put(it.offKm).put(it.lat).put(it.lon).put(it.name).put(it.fuel).put(it.open24)
             }))
@@ -83,6 +85,9 @@ object TripJson {
                 a.list { i -> a.getJSONArray(i).let { Via(it.getString(0), it.getDouble(1), it.getDouble(2), it.getBoolean(3), it.getDouble(4), it.optBoolean(5)) } }
             } ?: emptyList(),
             o.optLong("by"),
+            o.optJSONArray("skips")?.let { a ->
+                a.list { i -> a.getJSONArray(i).let { Skip(it.getDouble(0), it.getDouble(1), it.getDouble(2), it.getBoolean(3), it.getBoolean(4)) } }
+            } ?: emptyList(),
         )
     }
 }
