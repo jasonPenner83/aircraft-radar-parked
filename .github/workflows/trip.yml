@@ -36,7 +36,7 @@ jobs:
       - name: Test and build APK
         run: |
           chmod +x gradlew
-          ./gradlew :trip:testDebugUnitTest :trip:assembleRelease -PversionCode=${{ github.run_number }} --stacktrace
+          ./gradlew -I trip/mirror.init.gradle.kts :trip:testDebugUnitTest :trip:assembleRelease -PversionCode=${{ github.run_number }} --stacktrace
 
       # Plans a real trip on the public servers, so a change on their side shows up here. It doesn't
       # fail the build: those servers being busy says nothing about the app.
@@ -47,7 +47,7 @@ jobs:
         timeout-minutes: 5
         env:
           LIVE: "1"
-        run: ./gradlew :trip:testDebugUnitTest --tests '*LiveTest*' --console=plain
+        run: ./gradlew -I trip/mirror.init.gradle.kts :trip:testDebugUnitTest --tests '*LiveTest*' --console=plain
 
       - name: Check signing key
         run: |
