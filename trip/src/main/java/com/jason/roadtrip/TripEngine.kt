@@ -861,7 +861,7 @@ object TripEngine {
             .apply()
         if (light) return
         prefs.edit()
-            .putString("settings", JSONObject().put("tank", settings.tankL).put("per100", settings.per100)
+            .putString("settings", JSONObject().put("v", 2).put("tank", settings.tankL).put("per100", settings.per100)
                 .put("reserve", settings.reservePct).put("price", settings.price)
                 .put("every", settings.breakEveryMin).put("break", settings.breakMin).put("fuelMin", settings.fuelMin)
                 .put("fast", settings.fastMin).put("meal", settings.mealMin).toString())
@@ -881,9 +881,16 @@ object TripEngine {
     }
 
     private fun load() {
+        var grown = 1.0
         runCatching {
             val s = JSONObject(prefs.getString("settings", null) ?: return@runCatching)
-            settings = Settings(s.getDouble("tank"), s.getDouble("per100"), s.getDouble("reserve"), s.getDouble("price"),
+            var tank = s.getDouble("tank")
+            // Builds before the tank size was known saved a guess of 87 L.
+            if (s.optInt("v", 1) < 2 && tank == 87.0) {
+                tank = Settings().tankL
+                grown = tank / 87
+            }
+            settings = Settings(tank, s.getDouble("per100"), s.getDouble("reserve"), s.getDouble("price"),
                 s.getInt("every"), s.getInt("break"), s.getInt("fuelMin"), s.optInt("fast", 20), s.optInt("meal", 60))
         }
         runCatching {
@@ -893,7 +900,7 @@ object TripEngine {
         runCatching { if (file.exists()) trip = TripJson.read(JSONObject(file.readText())) }
         runCatching {
             val l = JSONObject(prefs.getString("live", null) ?: return@runCatching)
-            l.getDouble("fuel").let { if (it >= 0) fuelL = it }
+            l.getDouble("fuel").let { if (it >= 0) fuelL = it * grown }
             startPct = l.optDouble("start", 100.0)
             guide = Guide.entries.firstOrNull { it.name == l.optString("guide") } ?: Guide.VOICE
             truckAt = l.optLong("truckAt")

@@ -46,7 +46,7 @@ class CarScreenTest {
 
     private fun put(km: Double, kmh: Double, fuel: Double = 70.0) {
         val t = Fake.trip(now)
-        TripEngine.setForTest(t, Settings(), fuel, km, true, t.route.pointAt(km), kmh)
+        TripEngine.setForTest(t, Settings(tankL = 87.0), fuel, km, true, t.route.pointAt(km), kmh)
     }
 
     private fun shot(name: String, w: Int = 800, h: Int = 415) {
@@ -65,7 +65,7 @@ class CarScreenTest {
         put(120.0, 104.0); shot("guide-far")
         put(1.7, 52.0); shot("guide-turn")
         put(300.0, 104.0); TripEngine.holdGuide(); shot("held")
-        TripEngine.setForTest(null, Settings(), 87.0, 0.0, false, LatLon(49.9, -97.1), Double.NaN); shot("empty")
+        TripEngine.setForTest(null, Settings(tankL = 87.0), 87.0, 0.0, false, LatLon(49.9, -97.1), Double.NaN); shot("empty")
     }
 
     @Test @Config(sdk = [34], qualifiers = "w412dp-h915dp-420dpi")
@@ -81,18 +81,18 @@ class CarScreenTest {
             v.draw(Canvas(b))
             File("build/shots/$name.png").apply { parentFile!!.mkdirs() }.outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
         }
-        TripEngine.setForTest(t, Settings(), 87.0, 0.0, false, t.route.pointAt(0.0), Double.NaN)
+        TripEngine.setForTest(t, Settings(tankL = 87.0), 87.0, 0.0, false, t.route.pointAt(0.0), Double.NaN)
         snap("phone")
         val v = t.route.pointAt(290.0)
         TripEngine.setForTest(Trip(t.dest, t.departEpoch, t.route, t.pois, t.towns, t.wx, t.wxAt, vias = listOf(Via("Virden", v.lat, v.lon, true, 290.0, kind = StopKind.NIGHT)),
-            arriveBy = now + 26 * 3600), Settings(), 87.0, 0.0, false, t.route.pointAt(0.0), Double.NaN)
+            arriveBy = now + 26 * 3600), Settings(tankL = 87.0), 87.0, 0.0, false, t.route.pointAt(0.0), Double.NaN)
         snap("phone-night")
         shot("night")
-        TripEngine.setForTest(ownStops(t), Settings(), 70.0, 61.2, true, t.route.pointAt(61.2), 104.0)
+        TripEngine.setForTest(ownStops(t), Settings(tankL = 87.0), 70.0, 61.2, true, t.route.pointAt(61.2), 104.0)
         snap("phone-drive"); shot("own")
-        TripEngine.setForTest(ownStops(t), Settings(), 70.0, 0.0, false, t.route.pointAt(0.0), Double.NaN)
+        TripEngine.setForTest(ownStops(t), Settings(tankL = 87.0), 70.0, 0.0, false, t.route.pointAt(0.0), Double.NaN)
         snap("phone-own")
-        TripEngine.setForTest(null, Settings(), 87.0, 0.0, false, null, Double.NaN)
+        TripEngine.setForTest(null, Settings(tankL = 87.0), 87.0, 0.0, false, null, Double.NaN)
         snap("phone-empty")
     }
 
@@ -115,7 +115,7 @@ class CarScreenTest {
     @Test fun turnsAreSpokenOnceInOrder() {
         val base = now
         val t = Fake.trip(base)
-        TripEngine.setForTest(t, Settings(), 80.0, 58.0, true, t.route.pointAt(58.0), 100.0)
+        TripEngine.setForTest(t, Settings(tankL = 87.0), 80.0, 58.0, true, t.route.pointAt(58.0), 100.0)
         val said = ArrayList<String>()
         TripEngine.onSay = { said += it; println("  @${TripEngine.kmNow} $it") }
         var km = 58.0
@@ -139,7 +139,7 @@ class CarScreenTest {
         val base = now
         val t = ownStops(Fake.trip(base))
         val r = t.route
-        TripEngine.setForTest(t, Settings(), 80.0, 60.0, true, r.pointAt(60.0), 100.0)
+        TripEngine.setForTest(t, Settings(tankL = 87.0), 80.0, 60.0, true, r.pointAt(60.0), 100.0)
         val asked = ArrayList<List<LatLon>>()
         val old = TripEngine.router
         TripEngine.router = { pts, _ ->
@@ -180,7 +180,7 @@ class CarScreenTest {
         for (m in com.jason.roadtrip.core.Move.entries) {
             val t = Fake.trip(now)
             t.route.turns = listOf(com.jason.roadtrip.core.Turn(70.0, m, "x", "", "x"))
-            TripEngine.setForTest(t, Settings(), 70.0, 60.0, true, t.route.pointAt(60.0), 100.0)
+            TripEngine.setForTest(t, Settings(tankL = 87.0), 70.0, 60.0, true, t.route.pointAt(60.0), 100.0)
             com.jason.roadtrip.car.CarNav.trip()!!
         }
     }
@@ -195,7 +195,7 @@ class CarScreenTest {
         }
         val l = AheadScreen(c).onGetTemplate() as ListTemplate
         assertTrue(l.singleList!!.items.size in 3..6)
-        TripEngine.setForTest(null, Settings(), 87.0, 0.0, false, null, Double.NaN)
+        TripEngine.setForTest(null, Settings(tankL = 87.0), 87.0, 0.0, false, null, Double.NaN)
         assertTrue(MapScreen(c).onGetTemplate() is NavigationTemplate)
         AheadScreen(c).onGetTemplate()
     }
@@ -204,7 +204,7 @@ class CarScreenTest {
     private fun drive(good: Boolean): List<String> {
         val t = Fake.trip(now)
         val r = t.route
-        TripEngine.setForTest(t, Settings(), 87.0, 0.0, true, r.pointAt(0.0), Double.NaN)
+        TripEngine.setForTest(t, Settings(tankL = 87.0), 87.0, 0.0, true, r.pointAt(0.0), Double.NaN)
         TripEngine.startDrive()
         val alerts = ArrayList<String>()
         TripEngine.onAlert = { alerts += it.title; println("  @${TripEngine.kmNow.toInt()} ${it.title} | ${it.text}") }
@@ -255,7 +255,7 @@ class CarScreenTest {
             when (at) { is Long -> putExtra("at", at); else -> putExtra("at", at.toString()) }
         })
         val base = now
-        TripEngine.setForTest(f, Settings(), 87.0, 0.0, true, r.pointAt(0.0), Double.NaN)
+        TripEngine.setForTest(f, Settings(tankL = 87.0), 87.0, 0.0, true, r.pointAt(0.0), Double.NaN)
         send(50, base - 60)
         assertEquals(50.0, TripEngine.fuelPct()!!, .1)
         assertEquals(base - 60, TripEngine.truckAt)
@@ -283,7 +283,7 @@ class CarScreenTest {
         assertEquals(100.0, TripEngine.fuelPct()!!, .1)
         // Planning for another day doesn't start from today's level, until that day comes.
         val t = Fake.trip(now)
-        TripEngine.setForTest(Trip(t.dest, now + 5 * 86400, t.route, t.pois, t.towns, t.wx, t.wxAt), Settings(), 87.0, 0.0, false, r.pointAt(0.0), Double.NaN)
+        TripEngine.setForTest(Trip(t.dest, now + 5 * 86400, t.route, t.pois, t.towns, t.wx, t.wxAt), Settings(tankL = 87.0), 87.0, 0.0, false, r.pointAt(0.0), Double.NaN)
         send(16, now)
         assertEquals(100.0, TripEngine.fuelPct()!!, .1)
         TripEngine.setDepart(now + 3600)
@@ -294,7 +294,7 @@ class CarScreenTest {
     @Test fun aSkippedStopStaysSkippedOnTheRoad() {
         val f = Fake.trip(now)
         val r = f.route
-        TripEngine.setForTest(f, Settings(), 87.0, 0.0, true, r.pointAt(0.0), Double.NaN)
+        TripEngine.setForTest(f, Settings(tankL = 87.0), 87.0, 0.0, true, r.pointAt(0.0), Double.NaN)
         val first = TripEngine.plan!!.stops.first { it.rest }
         val c = TestCarContext.createCarContext(app)
         val item = Ahead.all(TripEngine).first { it.stop === first }
@@ -333,7 +333,7 @@ class CarScreenTest {
         val at = r.pointAt(290.0)
         val hotel = r.pointAt(291.0) // parked a little past the spot
         val t = Trip(f.dest, f.departEpoch, r, f.pois, f.towns, f.wx, f.wxAt, vias = listOf(Via("Virden", at.lat, at.lon, true, 290.0, kind = StopKind.NIGHT)))
-        TripEngine.setForTest(t, Settings(), 60.0, 288.0, true, r.pointAt(288.0), 60.0)
+        TripEngine.setForTest(t, Settings(tankL = 87.0), 60.0, 288.0, true, r.pointAt(288.0), 60.0)
         val go = TripEngine.plan!!.stops.single { it.night }.let { it.eta + it.minutes * 60L }
         var i = 0
         while (TripEngine.driving && i < 400) {

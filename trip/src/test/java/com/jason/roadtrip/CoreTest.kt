@@ -419,6 +419,13 @@ class CoreTest {
     }
 
     @Test fun turnWording() {
+        assertEquals("Turn left onto PTH 16/Yellowhead Highway", Turns.tidy("Turn left onto PTH 16/Yellowhead Highway/Route Yellowhead. Continue on PTH 16"))
+        assertEquals("Take the ramp toward Dauphin/Russell", Turns.tidy("Take the ramp toward Dauphin/Russell"))
+        assertEquals("Turn right onto A/B toward Town", Turns.tidy("Turn right onto A/B/C toward Town"))
+        assertEquals("Turn left onto Highway 16, Yellowhead Highway", Turns.aloud("Turn left onto PTH 16, Yellowhead Highway"))
+        assertEquals("Turn right onto Highway 10A", Turns.aloud("Turn right onto 10A"))
+        assertEquals("Turn right onto 8th Street", Turns.aloud("Turn right onto 8th Street"))
+        assertEquals("Turn right onto 97 Street", Turns.aloud("Turn right onto 97 Street"))
         assertEquals("2.4 km", Turns.distance(2.4))
         assertEquals("350 m", Turns.distance(.36))
         assertEquals("40 m", Turns.distance(.042))
@@ -435,7 +442,7 @@ class CoreTest {
 
     @Test fun aMealCountsAndRestartsTheBreakClock() {
         val r = Fake.route()
-        val s = Settings()
+        val s = Settings(tankL = 87.0)
         fun plan(own: List<Own>) = Planner.plan(r, emptyList(), emptyList(), 0.0, 1_800_000_000L, 87.0, 0.0, s.copy(per100 = 1.0), own)
         val p = plan(listOf(Own(190.0, "Grill", 49.9, -99.0, 0, StopKind.RESTAURANT, 60)))
         val meal = p.stops.first()

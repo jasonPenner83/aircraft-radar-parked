@@ -4,7 +4,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 data class Settings(
-    val tankL: Double = 87.0,
+    val tankL: Double = 136.0,
     val per100: Double = 13.0,
     val reservePct: Double = 20.0,
     val price: Double = 1.40,

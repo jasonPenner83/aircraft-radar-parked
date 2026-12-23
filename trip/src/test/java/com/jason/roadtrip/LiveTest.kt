@@ -42,7 +42,7 @@ class LiveTest {
         val r = Router.route(listOf(wpg, LatLon(bed.lat, bed.lon), LatLon(dest.lat, dest.lon))); lap("route ${r.totalKm.toInt()} km ${TripEngine.hm(r.totalSec)} ${r.pts.size} pts")
         println("LIVE ${r.turns.size} turns"); r.turns.take(12).forEach { println("LIVE turn ${it.km} ${it.move} | ${it.text} | ${it.say}") }
         for (k in listOf(StopKind.FAST_FOOD, StopKind.RESTAURANT, StopKind.NIGHT, StopKind.BREAK))
-            println("LIVE near Regina $k " + Search.near(r, listOf(r.snap(LatLon(50.45, -104.61)).km), k).map { "${it.place.name} ${it.offText()}" })
+            println("LIVE near Yorkton and Saskatoon $k " + Search.near(r, listOf(r.snap(LatLon(51.21, -102.46)).km, r.snap(LatLon(bed.lat, bed.lon)).km), k).map { "${it.place.name} ${it.offText()}" })
         org.robolectric.shadows.ShadowLog.stream = System.out
         val mid = r.snap(LatLon(bed.lat, bed.lon))
         assertTrue("missed ${bed.name}", mid.offKm < .5)
@@ -57,7 +57,7 @@ class LiveTest {
         lap("weather ${wx.size} points")
         TripEngine.init(app)
         val t = Trip(dest, now, r, f.pois, f.towns, wx, now)
-        TripEngine.setForTest(t, Settings(), 80.0, 0.0, false, wpg, Double.NaN)
+        TripEngine.setForTest(t, Settings(), 125.0, 0.0, false, wpg, Double.NaN)
         println("WARNINGS ${TripEngine.plan!!.warnings}")
         Ahead.forPhone(TripEngine).forEach { println("PHONE ${it.title} | ${it.detail}") }
         // Six days out, one night on the way, due at 3 PM local on the second day.
@@ -68,14 +68,14 @@ class LiveTest {
         for (h in listOf(7, 9, 12)) {
             val go = day - off + h * 3600
             val by = day + 86400 - offEnd + 15 * 3600
-            TripEngine.setForTest(Trip(dest, go, r, f.pois, f.towns, wx, now, vias = listOf(via), arriveBy = by), Settings(), 87.0, 0.0, false, wpg, Double.NaN)
+            TripEngine.setForTest(Trip(dest, go, r, f.pois, f.towns, wx, now, vias = listOf(via), arriveBy = by), Settings(), 136.0, 0.0, false, wpg, Double.NaN)
             val p = TripEngine.plan!!
             println("PHONE == leave $h:00, offsets $off/${t.offsetAt(mid.km)}/$offEnd, spare ${p.spare!! / 60} min, fuel ${p.fuelUsedL.toInt()} L, ${p.warnings}")
             Ahead.forPhone(TripEngine).forEach { println("PHONE ${it.title} | ${it.detail}") }
             assertTrue(p.stops.count { it.night } == 1)
             assertTrue(p.arrival <= by)
         }
-        TripEngine.setForTest(t, Settings(), 80.0, 0.0, false, wpg, Double.NaN)
+        TripEngine.setForTest(t, Settings(), 125.0, 0.0, false, wpg, Double.NaN)
         for ((name, km, kmh) in listOf(Triple("live-start", 0.0, Double.NaN), Triple("live-highway", 150.0, 118.0))) {
             TripEngine.setForTest(t, Settings(), 70.0, km, true, r.pointAt(km), kmh)
             draw(name)

@@ -42,8 +42,14 @@ object Turns {
         if (mv == Move.ARRIVE) return arrive(km)
         val text = m.text("instruction").ifEmpty { return null }
         val road = m.optJSONArray("street_names")?.let { if (it.length() > 0) it.getString(0) else "" } ?: ""
-        return Turn(km, mv, text, road, m.text("verbal_pre_transition_instruction").ifEmpty { text })
+        return Turn(km, mv, tidy(text), road, aloud(m.text("verbal_pre_transition_instruction").ifEmpty { tidy(text) }))
     }
+
+    /** Keeps two names for a road that has more, and drops the "Continue on" that repeats one of them. */
+    fun tidy(s: String) = s.replace(Regex("\\. Continue on .*"), "").replace(Regex("(/[^/]+?)(/[^/]+?)+(?= toward |$)"), "$1")
+
+    /** Road numbers the way people say them. */
+    fun aloud(s: String) = s.replace(Regex("\\bPTH (?=\\d)"), "Highway ").replace(Regex("\\bonto (?=\\d+[A-Z]?\\b(?! ?(st|nd|rd|th|Street|Avenue)\\b))"), "onto Highway ")
 
     private fun arrive(km: Double) = Turn(km, Move.ARRIVE, "Arrive at your destination", "", "You have arrived")
 
@@ -109,6 +115,6 @@ object Turns {
     fun words(t: Turn, stage: Int, km: Double): String =
         if (stage >= 3) t.say else {
             val you = if (t.move == Move.ARRIVE || t.move == Move.STOP) "you'll " else ""
-            "In ${spoken(km)}, $you${t.text.replaceFirstChar { it.lowercase() }}"
+            "In ${spoken(km)}, $you${aloud(t.text.replace("/", ", ")).replaceFirstChar { it.lowercase() }}"
         }
 }
