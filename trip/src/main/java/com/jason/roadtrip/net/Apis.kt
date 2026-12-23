@@ -67,7 +67,8 @@ object Search {
         val l = nearOf(found, route, km)
         if (l.isEmpty()) return l
         // Measured from well outside the town, so a stop on the way in or out counts for what it costs.
-        val add = runCatching { Router.detours(route.pointAt(km - 8), l.map { LatLon(it.place.lat, it.place.lon) }, route.pointAt(km + 8)) }.getOrNull()
+        val add = runCatching { Router.detours(route.pointAt(km - 8), l.map { LatLon(it.place.lat, it.place.lon) }, route.pointAt(km + 8)) }
+            .onFailure { android.util.Log.w("RoadTrip", "detours: ${it.message} ${(it as? Http.Status)?.body?.take(200)}") }.getOrNull()
         return l.mapIndexed { i, n -> Near(n.place, n.km, n.offKm, if (kind == StopKind.FUEL) null else pumpBy(pois, n.place.lat, n.place.lon), add?.getOrNull(i)) }
             .sortedBy { it.cost }.take(8)
     }
@@ -75,7 +76,7 @@ object Search {
     fun nearOf(l: List<Place>, route: Route, km: Double): List<Near> = l.map {
         val s = route.snap(LatLon(it.lat, it.lon), km - 25, km + 25)
         Near(it, s.km, s.offKm)
-    }.filter { it.offKm < 7 }.distinctBy { it.place.name + it.place.detail }.sortedBy { it.offKm }.take(24)
+    }.filter { it.offKm < 7 }.distinctBy { it.place.name + it.place.detail }.sortedBy { it.offKm }.take(40)
 
     fun parse(body: String): List<Place> {
         val a = JSONObject(body).getJSONArray("features")
@@ -177,18 +178,23 @@ object Router {
     /** Minutes each place adds to driving from [a] to [b]. Null where it can't be reached. */
     fun detours(a: LatLon, l: List<LatLon>, b: LatLon): List<Double?> {
         fun at(p: LatLon) = JSONObject().put("lat", p.lat).put("lon", p.lon)
-        val req = JSONObject().put("sources", JSONArray((listOf(a) + l).map(::at))).put("targets", JSONArray((l + b).map(::at))).put("costing", "auto")
-        return parseDetours(Http.post("$VALHALLA/sources_to_targets", req.toString(), "application/json"), l.size)
+        // Two short lists rather than everywhere-to-everywhere, which the shared server refuses.
+        fun ask(from: List<LatLon>, to: List<LatLon>) = Http.post("$VALHALLA/sources_to_targets", JSONObject()
+            .put("sources", JSONArray(from.map(::at))).put("targets", JSONArray(to.map(::at))).put("costing", "auto").toString(), "application/json")
+        val into = ask(listOf(a), l + b)
+        Thread.sleep(1000)
+        return parseDetours(into, ask(l, listOf(b)), l.size)
     }
 
-    fun parseDetours(body: String, n: Int): List<Double?> {
-        val m = JSONObject(body).getJSONArray("sources_to_targets")
-        fun t(i: Int, j: Int) = m.getJSONArray(i).getJSONObject(j).let { if (it.isNull("time")) null else it.getDouble("time") }
-        val straight = t(0, n) ?: throw java.io.IOException("no way through")
+    fun parseDetours(into: String, out: String, n: Int): List<Double?> {
+        fun t(o: JSONArray, i: Int, j: Int) = o.getJSONArray(i).getJSONObject(j).let { if (it.isNull("time")) null else it.getDouble("time") }
+        val x = JSONObject(into).getJSONArray("sources_to_targets")
+        val y = JSONObject(out).getJSONArray("sources_to_targets")
+        val straight = t(x, 0, n) ?: throw java.io.IOException("no way through")
         return (0 until n).map { i ->
-            val into = t(0, i)
-            val out = t(i + 1, n)
-            if (into == null || out == null) null else ((into + out - straight) / 60).coerceAtLeast(0.0)
+            val a = t(x, 0, i)
+            val b = t(y, i, 0)
+            if (a == null || b == null) null else ((a + b - straight) / 60).coerceAtLeast(0.0)
         }
     }
 

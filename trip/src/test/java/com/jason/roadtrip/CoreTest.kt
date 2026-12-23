@@ -536,9 +536,9 @@ class CoreTest {
 
     @Test fun placesAreRankedByTheTimeTheyAdd() {
         fun t(vararg s: Any?) = JSONArray(s.map { JSONObject().put("time", it ?: JSONObject.NULL) })
-        // From before the town and from each place, to each place and past the town.
-        val m = JSONObject().put("sources_to_targets", JSONArray(listOf(t(300, 200, null, 600), t(0, 90, 90, 420), t(90, 0, 90, 400), t(90, 90, 0, 400)))).toString()
-        assertEquals(listOf(2.0, 0.0, null), Router.parseDetours(m, 3))
+        val into = JSONObject().put("sources_to_targets", JSONArray(listOf(t(300, 200, null, 600)))).toString()
+        val out = JSONObject().put("sources_to_targets", JSONArray(listOf(t(420), t(400), t(400)))).toString()
+        assertEquals(listOf(2.0, 0.0, null), Router.parseDetours(into, out, 3))
         fun near(min: Double, pump: String?) = com.jason.roadtrip.net.Search.Near(com.jason.roadtrip.net.Place("x", "", 50.0, -100.0), 1.0, .1, pump, min)
         assertTrue("gas next door is worth three minutes", near(3.0, "Shell").cost < near(.5, null).cost)
         assertEquals("Adds about 3 min, Shell next door", near(3.0, "Shell").offText())
