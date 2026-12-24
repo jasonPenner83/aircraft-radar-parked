@@ -128,8 +128,46 @@ object Router {
         }
     }
 
-    fun parseValhalla(body: String): Route {
-        val legs = JSONObject(body).getJSONObject("trip").getJSONArray("legs")
+    /** Different ways from [a] to [b], the router's favourite first. Often there's only one on a long drive. */
+    fun ways(a: LatLon, b: LatLon): List<Route> {
+        fun ask(more: JSONObject) = Http.post("$VALHALLA/route", more.put("costing", "auto").put("units", "kilometers")
+            .put("directions_type", "instructions")
+            .put("locations", JSONArray(listOf(a, b).map { JSONObject().put("lat", it.lat).put("lon", it.lon) })).toString(), "application/json")
+        val l = runCatching { parseWays(ask(JSONObject().put("alternates", 3))) }.getOrDefault(emptyList())
+        Thread.sleep(1000)
+        val osrm = runCatching {
+            parseOsrmWays(Http.get("https://routing.openstreetmap.de/routed-car/route/v1/driving/" +
+                "${f5(a.lon)},${f5(a.lat)};${f5(b.lon)},${f5(b.lat)}?overview=full&geometries=polyline6&annotations=duration&steps=true&alternatives=3"))
+        }.getOrDefault(emptyList())
+        if (l.isEmpty() && osrm.isEmpty()) throw java.io.IOException("the route service isn't answering")
+        return l + osrm
+    }
+
+    fun parseWays(body: String): List<Route> {
+        val o = JSONObject(body)
+        val more = o.optJSONArray("alternates") ?: JSONArray()
+        return listOf(parseTrip(o.getJSONObject("trip"))) + (0 until more.length()).map { parseTrip(more.getJSONObject(it).getJSONObject("trip")) }
+    }
+
+    fun parseOsrmWays(body: String): List<Route> = JSONObject(body).getJSONArray("routes").let { a -> (0 until a.length()).map { parseOsrm(a.getJSONObject(it)) } }
+
+    /**
+     * The nearest road of at least [least] importance to a spot tapped on the map. From far out a finger
+     * covers kilometres, and without this the route would run off to some farm road.
+     */
+    fun roadNear(p: LatLon, least: String): LatLon? = parseRoad(Http.post("$VALHALLA/locate", JSONObject().put("costing", "auto")
+        .put("locations", JSONArray().put(JSONObject().put("lat", p.lat).put("lon", p.lon)
+            .put("search_filter", JSONObject().put("min_road_class", least)))).toString(), "application/json"))
+
+    fun parseRoad(body: String): LatLon? {
+        val e = JSONArray(body).getJSONObject(0).optJSONArray("edges") ?: return null
+        return e.optJSONObject(0)?.let { LatLon(it.getDouble("correlated_lat"), it.getDouble("correlated_lon")) }
+    }
+
+    fun parseValhalla(body: String): Route = parseTrip(JSONObject(body).getJSONObject("trip"))
+
+    private fun parseTrip(trip: JSONObject): Route {
+        val legs = trip.getJSONArray("legs")
         val pts = ArrayList<LatLon>()
         val sec = ArrayList<Triple<Int, Int, Double>>()
         val steps = ArrayList<Triple<Int, JSONObject, Boolean>>()
@@ -150,8 +188,9 @@ object Router {
         return r
     }
 
-    fun parseOsrm(body: String): Route {
-        val r = JSONObject(body).getJSONArray("routes").getJSONObject(0)
+    fun parseOsrm(body: String): Route = parseOsrm(JSONObject(body).getJSONArray("routes").getJSONObject(0))
+
+    private fun parseOsrm(r: JSONObject): Route {
         val pts = Geo.decodePolyline(r.getString("geometry"))
         val legs = r.getJSONArray("legs")
         fun turns(route: Route) = route.apply {

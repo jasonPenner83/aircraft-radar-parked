@@ -100,6 +100,27 @@ class LiveTest {
         assertTrue(wx.all { it.at(now) != null })
     }
 
+    @Test fun waysAndRoads() {
+        assumeTrue(System.getenv("LIVE") == "1")
+        val wpg = LatLon(49.8951, -97.1384)
+        val regina = LatLon(50.4475, -104.6178)
+        val saskatoon = LatLon(52.1318, -106.6608)
+        val edmonton = LatLon(53.5462, -113.4937)
+        for ((a, b) in listOf(wpg to saskatoon, wpg to regina, regina to saskatoon, saskatoon to edmonton, wpg to edmonton)) {
+            val l = Router.ways(a, b)
+            println("LIVE ways $a $b")
+            for (r in l) println("LIVE way ${r.totalKm.toInt()} km ${TripEngine.hm(r.totalSec)} " +
+                r.turns.zipWithNext().groupBy({ it.first.road }, { it.second.km - it.first.km }).mapValues { it.value.sum().toInt() }.entries.sortedByDescending { it.value }.take(4))
+            Thread.sleep(1500)
+        }
+        // A finger's width off the Yellowhead, seen from far out.
+        val off = LatLon(51.12, -101.9)
+        for (c in listOf("trunk", "primary", "secondary", "tertiary", "service_other")) {
+            println("LIVE road $c ${runCatching { Router.roadNear(off, c)?.let { "$it ${com.jason.roadtrip.core.Geo.km(it, off)} km" } }}")
+            Thread.sleep(1200)
+        }
+    }
+
     private fun draw(name: String) {
         val b = Bitmap.createBitmap(800, 415, Bitmap.Config.ARGB_8888)
         val lay = CarLayout(TripRenderer(TileStore(app) {}))
