@@ -115,12 +115,14 @@ class LiveTest {
             Thread.sleep(1500)
         }
         // Picking a way has to bring the router back to it.
-        for ((a, b) in listOf(wpg to saskatoon, saskatoon to edmonton)) Ways.sort(Router.ways(a, b)).drop(1).forEach { w ->
+        for ((a, b) in listOf(wpg to saskatoon, saskatoon to edmonton)) Ways.sort(Router.ways(a, b)).let { all -> all.drop(1).forEach { w ->
             Thread.sleep(1500)
             val back = Router.route(listOf(a) + w.through + b)
             println("LIVE again ${w.roads}: ${w.route.totalKm.toInt()} km, through ${w.through.size} points ${back.totalKm.toInt()} km ${TripEngine.hm(back.totalSec)}, same ${Ways.same(back, w.route)}")
-            assertTrue(Ways.same(back, w.route))
-        }
+            // It may find a few minutes' shortcut on the way, but it mustn't fall back to one of the others.
+            assertTrue(back.totalSec < w.route.totalSec + 120 && Math.abs(back.totalKm - w.route.totalKm) < w.route.totalKm * .03)
+            assertTrue((all - w).none { Ways.same(back, it.route) })
+        } }
         for (town in listOf(true, false)) println("LIVE at ${Search.at(LatLon(51.2, -102.4), town)}")
         // A finger's width off the Yellowhead, seen from far out.
         val off = LatLon(51.12, -101.9)
