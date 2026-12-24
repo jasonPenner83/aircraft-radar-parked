@@ -37,19 +37,27 @@ object Ways {
         Math.abs(r.totalKm - (to - from)) < maxOf(3.0, r.totalKm * .03) &&
             apart(r, other, from, to).sumOf { it.second - it.first } < maxOf(2.0, r.totalKm * .02)
 
-    /** Up to three spots, in the middle of the longest stretches where [r] goes its own way. */
-    fun through(r: Route, usual: Route): List<LatLon> =
-        apart(r, usual).filter { it.second - it.first > 3 }.sortedByDescending { it.second - it.first }.take(3)
-            .sortedBy { it.first }.map { r.pointAt(((it.first + it.second) / 2).coerceAtMost(r.totalKm)) }
+    /**
+     * Spots that only [r] goes through: the middle of the longest stretch away from each of the [others].
+     * One against the usual road alone isn't enough, because a third way can share that stretch.
+     */
+    fun through(r: Route, others: List<Route>): List<LatLon> {
+        val kms = ArrayList<Double>()
+        for (o in others) {
+            val own = apart(r, o)
+            // Already told apart by a spot picked for one of the others.
+            if (kms.any { k -> own.any { k > it.first + 1 && k < it.second - 1 } }) continue
+            val s = own.maxByOrNull { it.second - it.first } ?: continue
+            kms += ((s.first + s.second) / 2).coerceAtMost(r.totalKm)
+        }
+        return kms.sorted().map { r.pointAt(it) }
+    }
 
     /** The router's favourite first, without near copies of it or of each other. */
     fun sort(l: List<Route>): List<Way> {
-        val out = ArrayList<Way>()
-        for (r in l) {
-            if (out.any { same(r, it.route) }) continue
-            val p = if (out.isEmpty()) emptyList() else through(r, out[0].route).ifEmpty { null } ?: continue
-            out += Way(r, roads(r), p)
-        }
-        return out
+        val out = ArrayList<Route>()
+        for (r in l) if (out.none { same(r, it) }) out += r
+        // The favourite needs no help: it's what the router picks when nothing is asked of it.
+        return out.mapIndexed { i, r -> Way(r, roads(r), if (i == 0) emptyList() else through(r, out - r)) }
     }
 }

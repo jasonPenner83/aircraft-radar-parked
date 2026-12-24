@@ -299,6 +299,14 @@ class CoreTest {
         // One point is enough to bring the router back to it, and it lies where the roads differ.
         assertEquals(1, w[1].through.size)
         assertTrue(w[1].through[0].lat > 50.4)
+        // Two ways that share their longest stretch need a spot where they part.
+        fun line(vararg p: LatLon) = p.toList().zipWithNext().flatMap { (a, b) -> (0 until 50).map { k -> LatLon(a.lat + (b.lat - a.lat) * k / 50, a.lon + (b.lon - a.lon) * k / 50) } }
+            .plus(p.last()).let { Route.build(it, listOf(Triple(0, it.size - 1, 10_000.0))) }
+        val end = LatLon(50.0, -106.0)
+        val shared = arrayOf(LatLon(50.0, -100.0), LatLon(49.0, -100.0), LatLon(49.0, -104.0))
+        val three = com.jason.roadtrip.core.Ways.sort(listOf(line(shared[0], end), line(*shared, end), line(*shared, LatLon(50.0, -104.0), end)))
+        assertEquals(3, three.size)
+        for (x in three.drop(1)) for (y in three - x) assertTrue(x.through.any { y.route.snap(it).offKm > 1 })
         assertTrue(com.jason.roadtrip.core.Ways.same(way(50.001), way(50.0)))
         assertFalse(com.jason.roadtrip.core.Ways.same(way(50.5), way(50.0)))
         val r = way(50.0).apply { turns = listOf(Turn(0.0, Move.RIGHT, "", "PTH 1 West", ""), Turn(100.0, Move.RIGHT, "", "16", ""), Turn(260.0, Move.RIGHT, "", "Highway 1", ""), Turn(totalKm, Move.ARRIVE, "", "", "")) }

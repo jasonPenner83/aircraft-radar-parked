@@ -115,9 +115,9 @@ class LiveTest {
             Thread.sleep(1500)
         }
         // Picking a way has to bring the router back to it.
-        Ways.sort(Router.ways(wpg, saskatoon)).drop(1).forEach { w ->
+        for ((a, b) in listOf(wpg to saskatoon, saskatoon to edmonton)) Ways.sort(Router.ways(a, b)).drop(1).forEach { w ->
             Thread.sleep(1500)
-            val back = Router.route(listOf(wpg) + w.through + saskatoon)
+            val back = Router.route(listOf(a) + w.through + b)
             println("LIVE again ${w.roads}: ${w.route.totalKm.toInt()} km, through ${w.through.size} points ${back.totalKm.toInt()} km ${TripEngine.hm(back.totalSec)}, same ${Ways.same(back, w.route)}")
             assertTrue(Ways.same(back, w.route))
         }
