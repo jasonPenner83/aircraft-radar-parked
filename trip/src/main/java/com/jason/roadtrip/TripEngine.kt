@@ -103,7 +103,7 @@ object TripEngine {
     private var filling = false
     private val listeners = LinkedHashSet<() -> Unit>()
     private lateinit var app: Context
-    private var job = 0
+    @Volatile private var job = 0
 
     var settings = Settings(); private set
     /** The driver's own key for Saskatchewan's road reports. Kept on the phone only. */
@@ -208,7 +208,7 @@ object TripEngine {
         rerouting = false
         editing = edit
         changed()
-        io.execute {
+        roads.execute {
             try {
                 val route = router(listOf(from) + vias.map { LatLon(it.lat, it.lon) } + LatLon(dest.lat, dest.lon), Double.NaN)
                 val keep = trip?.takeIf { it.dest == dest }?.skips ?: emptyList()
@@ -230,7 +230,7 @@ object TripEngine {
                     busy = if (editing) null else "Checking the weather on the way"
                     save()
                 }
-                if (!editing) fill(id, route)
+                if (!editing) io.execute { fill(id, route) }
             } catch (e: Exception) {
                 post(id) {
                     busy = null
@@ -353,6 +353,7 @@ object TripEngine {
         }
         post(id) { busy = "Checking road conditions" }
         loadRoads(id)
+        if (id != job) return
         post(id) { busy = "Finding fuel and rest stops" }
         try {
             val f = Along.parse(Along.load(route), route)
@@ -374,7 +375,16 @@ object TripEngine {
             replan()
             save()
         }
-        val n = Router.loadLimits(route) { post(id) { } }
+        class Dropped : Exception()
+        val n = try {
+            Router.loadLimits(route) {
+                // Minutes of work for a route nobody is looking at any more would hold up the next one.
+                if (id != job) throw Dropped()
+                post(id) { }
+            }
+        } catch (e: Dropped) {
+            return
+        }
         post(id) {
             if (n == 0) trip = trip?.copy(gaps = gaps + "Speed limits didn't load, so the pace meter is off.")
             busy = null
