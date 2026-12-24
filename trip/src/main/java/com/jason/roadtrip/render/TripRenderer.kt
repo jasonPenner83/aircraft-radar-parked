@@ -14,10 +14,12 @@ import com.jason.roadtrip.core.Itinerary
 import com.jason.roadtrip.core.LatLon
 import com.jason.roadtrip.core.Pace
 import com.jason.roadtrip.core.Risk
+import com.jason.roadtrip.core.Route
 import com.jason.roadtrip.core.Stop
 import com.jason.roadtrip.core.StopKind
 import com.jason.roadtrip.core.Turn
 import com.jason.roadtrip.core.Turns
+import com.jason.roadtrip.core.Way
 import com.jason.roadtrip.core.Wx
 import com.jason.roadtrip.core.WxPoint
 import kotlin.math.PI
@@ -29,6 +31,9 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sinh
 import kotlin.math.tan
+
+/** Names the other ways to go, on the map and in the list. */
+fun letter(i: Int) = ('A' + i).toString()
 
 /** Web-Mercator camera. World coordinates run 0..1 on both axes. */
 class Camera {
@@ -70,6 +75,10 @@ class Camera {
 class TripRenderer(private val tiles: TileStore) {
     val cam = Camera()
     var dp = 1f
+    /** Shows the points that shape the route, for working on it. */
+    var edit = false
+    /** Other ways to go, drawn under the route with a letter each. */
+    var ways: List<Way> = emptyList()
     private val tile get() = 256f * max(1f, dp * .9f)
 
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -140,12 +149,17 @@ class TripRenderer(private val tiles: TileStore) {
         val size = cam.size(tile)
         if (t != null) {
             val from = e.kmNow
+            for (x in ways) {
+                line(c, x.route, 0.0, x.route.totalKm, w, h, size, 0xFF08111A.toInt(), 8f)
+                line(c, x.route, 0.0, x.route.totalKm, w, h, size, 0xFF9AA8B5.toInt(), 4.5f)
+            }
             line(c, t, 0.0, from, w, h, size, 0xFF5A6875.toInt(), 3f)
             line(c, t, from, t.route.totalKm, w, h, size, 0xFF08111A.toInt(), 8.5f)
             // Weather is the line; what the road itself is reported to be like is its edge.
             for (x in rough(e)) line(c, t, max(from, x.from), x.to, w, h, size, Ink.risk(x.risk), 11f)
             for (x in rough(e)) line(c, t, max(from, x.from), x.to, w, h, size, 0xFF08111A.toInt(), 7.5f)
             for ((a, b, risk) in bands(e)) line(c, t, a, b, w, h, size, Ink.risk(risk), 5f)
+            t.start?.let { if (from < 1) disc(c, sx(it.lon, size, w), sy(it.lat, size, h), 7f, Ink.GREEN, 0xFFFFFFFF.toInt()) }
             for (v in t.vias) {
                 if (!v.stop || v.kind != StopKind.PASS || v.km < from) continue
                 val x = sx(v.lon, size, w)
@@ -159,6 +173,7 @@ class TripRenderer(private val tiles: TileStore) {
                 disc(c, x, y, 11f, Ink.PANEL, Ink.TEXT)
                 stopIcon(c, s, x, y, 13 * dp)
             }
+            if (edit) for (v in t.vias) if (!v.stop && v.km >= from) disc(c, sx(v.lon, size, w), sy(v.lat, size, h), 6f, 0xFFFFFFFF.toInt(), Ink.ROUTE)
             // Above the line, so a stop at the same spot doesn't hide it.
             for (x in shut(e)) {
                 val q = t.route.pointAt(max(from, x.from))
@@ -172,6 +187,16 @@ class TripRenderer(private val tiles: TileStore) {
             val y = sy(t.dest.lat, size, h)
             disc(c, x, y, 12f, Ink.TEXT, Ink.BG)
             Icons.flag(c, x, y, 14 * dp, Ink.BG)
+        }
+        ways.forEachIndexed { i, x ->
+            val q = x.through.firstOrNull() ?: x.route.pointAt(x.route.totalKm / 2)
+            val a = sx(q.lon, size, w)
+            val b = sy(q.lat, size, h)
+            disc(c, a, b, 11f, Ink.TEXT, Ink.BG)
+            text(14f, Ink.BG, true)
+            p.textAlign = Paint.Align.CENTER
+            c.drawText(letter(i), a, b + 5 * dp, p)
+            p.textAlign = Paint.Align.LEFT
         }
         val me = e.here ?: return
         val x = sx(me.lon, size, w)
@@ -206,9 +231,34 @@ class TripRenderer(private val tiles: TileStore) {
         c.drawCircle(x, y, rad * dp, p)
     }
 
-    private fun line(c: Canvas, t: Trip, a: Double, b: Double, w: Int, h: Int, size: Double, color: Int, width: Float) {
+    /** A point being dragged across a view [w] x [h], tied to where the route is now. */
+    fun pulled(c: Canvas, w: Int, h: Int, x: Float, y: Float, ends: List<LatLon>) {
+        val size = cam.size(tile)
+        p.style = Paint.Style.STROKE
+        p.strokeCap = Paint.Cap.ROUND
+        p.strokeWidth = 3 * dp
+        p.color = 0xFFFFFFFF.toInt()
+        for (q in ends) c.drawLine(sx(q.lon, size, w), sy(q.lat, size, h), x, y, p)
+        disc(c, x, y, 9f, 0xFFFFFFFF.toInt(), Ink.ROUTE)
+    }
+
+    /** What's under a spot on the view. */
+    fun at(x: Float, y: Float, w: Int, h: Int): LatLon {
+        val size = cam.size(tile)
+        return LatLon(Camera.lat(cam.y + (y - h / 2.0) / size), (cam.x + (x - w / 2.0) / size) * 360 - 180)
+    }
+
+    /** How far a place is from a spot on the view, in dp. */
+    fun away(q: LatLon, x: Float, y: Float, w: Int, h: Int): Float {
+        val size = cam.size(tile)
+        return kotlin.math.hypot(sx(q.lon, size, w) - x, sy(q.lat, size, h) - y) / dp
+    }
+
+    private fun line(c: Canvas, t: Trip, a: Double, b: Double, w: Int, h: Int, size: Double, color: Int, width: Float) =
+        line(c, t.route, a, b, w, h, size, color, width)
+
+    private fun line(c: Canvas, rt: Route, a: Double, b: Double, w: Int, h: Int, size: Double, color: Int, width: Float) {
         if (b - a < 0.05) return
-        val rt = t.route
         path.reset()
         val s = rt.pointAt(a)
         var lx = sx(s.lon, size, w)

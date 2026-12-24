@@ -7,6 +7,7 @@ import com.jason.roadtrip.core.StopKind
 import com.jason.roadtrip.core.LatLon
 import com.jason.roadtrip.core.Planner
 import com.jason.roadtrip.core.Settings
+import com.jason.roadtrip.core.Ways
 import com.jason.roadtrip.net.Along
 import com.jason.roadtrip.net.Forecast
 import com.jason.roadtrip.net.Roads
@@ -113,6 +114,14 @@ class LiveTest {
                 r.turns.zipWithNext().groupBy({ it.first.road }, { it.second.km - it.first.km }).mapValues { it.value.sum().toInt() }.entries.sortedByDescending { it.value }.take(4))
             Thread.sleep(1500)
         }
+        // Picking a way has to bring the router back to it.
+        Ways.sort(Router.ways(wpg, saskatoon)).drop(1).forEach { w ->
+            Thread.sleep(1500)
+            val back = Router.route(listOf(wpg) + w.through + saskatoon)
+            println("LIVE again ${w.roads}: ${w.route.totalKm.toInt()} km, through ${w.through.size} points ${back.totalKm.toInt()} km ${TripEngine.hm(back.totalSec)}, same ${Ways.same(back, w.route)}")
+            assertTrue(Ways.same(back, w.route))
+        }
+        for (town in listOf(true, false)) println("LIVE at ${Search.at(LatLon(51.2, -102.4), town)}")
         // A finger's width off the Yellowhead, seen from far out.
         val off = LatLon(51.12, -101.9)
         for (c in listOf("trunk", "primary", "secondary", "tertiary", "service_other")) {

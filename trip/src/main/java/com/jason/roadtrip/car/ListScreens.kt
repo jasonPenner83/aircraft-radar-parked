@@ -183,7 +183,8 @@ class StopScreen(ctx: CarContext, private val i: Ahead.Item) : Screen(ctx) {
 class FindScreen(ctx: CarContext) : Screen(ctx) {
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
-    private var results: List<Place> = TripEngine.recents
+    /** Null until something was searched for: the saved trips show first. */
+    private var results: List<Place>? = null
     private var loading = false
     private var note = "Say or type where you're going"
 
@@ -194,13 +195,14 @@ class FindScreen(ctx: CarContext) : Screen(ctx) {
         }).setHeaderAction(Action.BACK).setSearchHint("Where to?").setShowKeyboardByDefault(false)
         if (loading) return t.setLoading(true).build()
         val list = ItemList.Builder().setNoItemsMessage(note)
-        for (p in results.take(6)) {
-            list.addItem(Row.Builder().setTitle(p.name).apply { if (p.detail.isNotEmpty()) addText(p.detail) }
-                .setOnClickListener {
-                    TripEngine.planTrip(p)
-                    screenManager.popToRoot()
-                }.build())
-        }
+        fun row(title: String, detail: String, go: () -> Unit) = list.addItem(Row.Builder().setTitle(title).apply { if (detail.isNotEmpty()) addText(detail) }
+            .setOnClickListener {
+                go()
+                screenManager.popToRoot()
+            }.build())
+        val found = results
+        if (found != null) for (p in found.take(6)) row(p.name, p.detail) { TripEngine.planTrip(p) }
+        else for (s in TripEngine.saved.take(6)) row(s.title, s.detail) { TripEngine.openTrip(s) }
         return t.setItemList(list.build()).build()
     }
 

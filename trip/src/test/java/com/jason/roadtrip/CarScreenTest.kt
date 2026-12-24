@@ -22,6 +22,7 @@ import com.jason.roadtrip.core.Road
 import com.jason.roadtrip.core.RoadReport
 import com.jason.roadtrip.core.Route
 import com.jason.roadtrip.core.Settings
+import com.jason.roadtrip.net.Place
 import com.jason.roadtrip.render.CarLayout
 import com.jason.roadtrip.render.TileStore
 import com.jason.roadtrip.render.TripRenderer
@@ -69,6 +70,156 @@ class CarScreenTest {
         put(1.7, 52.0); shot("guide-turn")
         put(300.0, 104.0); TripEngine.holdGuide(); shot("held")
         TripEngine.setForTest(null, Settings(tankL = 87.0), 87.0, 0.0, false, LatLon(49.9, -97.1), Double.NaN); shot("empty")
+    }
+
+    /** Waits for a background change to land on the main thread. */
+    private fun settle(done: () -> Boolean) {
+        val end = System.currentTimeMillis() + 10_000
+        while (!done() && System.currentTimeMillis() < end) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            Thread.sleep(5)
+        }
+        assertTrue("nothing happened", done())
+    }
+
+    /** Straight lines through the points, so a test can see where the route was sent. */
+    private fun straight(line: List<LatLon>): Route {
+        val pts = line.zipWithNext().flatMap { (a, b) -> (0 until 40).map { k -> LatLon(a.lat + (b.lat - a.lat) * k / 40, a.lon + (b.lon - a.lon) * k / 40) } } + line.last()
+        val r = Route.build(pts, emptyList())
+        return Route(pts, r.cumKm, DoubleArray(pts.size) { r.cumKm[it] / 100 * 3600 })
+    }
+
+    private fun faked(f: () -> Unit) {
+        val real = TripEngine.router
+        val road = TripEngine.onRoad
+        TripEngine.router = { line, _ -> straight(line) }
+        TripEngine.onRoad = { p, _ -> LatLon(p.lat + .01, p.lon) }
+        try { f() } finally {
+            TripEngine.router = real
+            TripEngine.onRoad = road
+        }
+    }
+
+    private val regina = Place("Regina", "Saskatchewan, Canada", 50.45, -104.6)
+    private val brandon = Via("Brandon", 49.84, -99.95, true)
+    private val moosomin = Via("Moosomin", 50.14, -101.67, true, kind = StopKind.FUEL)
+
+    @Test fun savedTripsKeepTheirRoute() = faked {
+        TripEngine.setForTest(null, Settings(), 100.0, 0.0, false, LatLon(49.895, -97.138), Double.NaN)
+        TripEngine.saved.forEach { TripEngine.deleteTrip(it.id) }
+        TripEngine.planTrip(regina, vias = listOf(brandon), edit = true)
+        settle { TripEngine.trip != null }
+        val id = TripEngine.trip!!.id
+        TripEngine.addStop(Place("Moosomin", "", moosomin.lat, moosomin.lon), StopKind.FUEL)
+        settle { TripEngine.trip!!.vias.size == 2 }
+        assertEquals(1, TripEngine.saved.size)
+        assertEquals(listOf("Brandon", "Moosomin"), TripEngine.saved[0].vias.map { it.name })
+        TripEngine.renameTrip(id, "Work trip")
+        TripEngine.copyTrip(TripEngine.saved[0])
+        assertEquals(setOf("Work trip (copy)", "Work trip"), TripEngine.saved.map { it.title }.toSet())
+        // Setting off drops stops as they're passed; the saved trip keeps them.
+        TripEngine.startDrive()
+        TripEngine.removeStop(LatLon(brandon.lat, brandon.lon))
+        settle { TripEngine.trip!!.vias.size == 1 }
+        assertEquals(2, TripEngine.saved.first { it.id == id }.vias.size)
+        TripEngine.clearTrip()
+        val copy = TripEngine.saved.first { it.id != id }
+        TripEngine.deleteTrip(copy.id)
+        assertEquals(1, TripEngine.saved.size)
+        TripEngine.putBack(copy, 0)
+        assertEquals(copy, TripEngine.saved[0])
+        TripEngine.openTrip(TripEngine.saved.first { it.id == id }, edit = true)
+        settle { TripEngine.trip != null }
+        assertEquals(id, TripEngine.trip!!.id)
+        assertEquals(StopKind.FUEL, TripEngine.trip!!.vias[1].kind)
+        assertEquals(2, TripEngine.saved.size)
+        assertEquals(TripEngine.saved[0], Saved.of(org.json.JSONObject(TripEngine.saved[0].json().toString())))
+        TripEngine.clearTrip()
+    }
+
+    @Test fun theRouteCanBePulledAndPutBack() = faked {
+        TripEngine.setForTest(null, Settings(), 100.0, 0.0, false, LatLon(49.895, -97.138), Double.NaN)
+        TripEngine.planTrip(regina, vias = listOf(brandon), edit = true)
+        settle { TripEngine.trip != null }
+        val first = TripEngine.trip!!.route
+        // Grabbed past Brandon, so the new point goes after it, on the road found nearby.
+        TripEngine.pull(LatLon(51.0, -102.0), "primary", 5.0, first.totalKm * .7, null)
+        assertTrue(TripEngine.changing)
+        settle { !TripEngine.changing }
+        val v = TripEngine.trip!!.vias
+        assertEquals(listOf(true, false), v.map { it.stop })
+        assertEquals(51.01, v[1].lat, 1e-9)
+        assertTrue(TripEngine.trip!!.route.snap(LatLon(51.01, -102.0)).offKm < .1)
+        // A road too far from the finger isn't what was meant.
+        TripEngine.pull(LatLon(51.2, -102.0), "primary", .5, v[1].km, v[1])
+        settle { !TripEngine.changing }
+        assertEquals(51.2, TripEngine.trip!!.vias[1].lat, 1e-9)
+        assertEquals(2, TripEngine.trip!!.vias.size)
+        TripEngine.startFrom(Place("Portage", "", 49.97, -98.29))
+        settle { !TripEngine.changing }
+        assertEquals(-98.29, TripEngine.trip!!.route.pts.first().lon, 1e-9)
+        assertEquals("Portage", TripEngine.saved[0].start!!.name)
+        TripEngine.undo(); TripEngine.undo(); TripEngine.undo()
+        assertEquals(first, TripEngine.trip!!.route)
+        assertFalse(TripEngine.canUndo)
+        assertEquals(1, TripEngine.saved[0].vias.size)
+        TripEngine.clearTrip()
+    }
+
+    @Test @Config(sdk = [34], qualifiers = "w412dp-h915dp-420dpi")
+    fun draggingTheRouteOnThePhone() = faked {
+        val a = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        TripEngine.setForTest(null, Settings(), 100.0, 0.0, false, LatLon(49.895, -97.138), Double.NaN)
+        fun snap(name: String): Bitmap {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            val v = a.window.decorView
+            val b = Bitmap.createBitmap(1080, 2400, Bitmap.Config.ARGB_8888)
+            v.measure(android.view.View.MeasureSpec.makeMeasureSpec(1080, 1 shl 30), android.view.View.MeasureSpec.makeMeasureSpec(2400, 1 shl 30))
+            v.layout(0, 0, 1080, 2400)
+            v.draw(Canvas(b))
+            File("build/shots/$name.png").apply { parentFile!!.mkdirs() }.outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            return b
+        }
+        fun map(v: android.view.View): TripMapView? = v as? TripMapView
+            ?: (v as? android.view.ViewGroup)?.let { g -> (0 until g.childCount).firstNotNullOfOrNull { map(g.getChildAt(it)) } }
+        TripEngine.planTrip(regina, vias = listOf(brandon, moosomin), edit = true)
+        settle { TripEngine.trip != null }
+        snap("edit")
+        val m = map(a.window.decorView)!!
+        val r = TripEngine.trip!!.route
+        val ren = TripRenderer(TileStore(app) {}).apply { dp = a.resources.displayMetrics.density }
+        val d = ren.dp
+        ren.cam.fit(r.pts.filterIndexed { i, _ -> i % (r.pts.size / 400).coerceAtLeast(1) == 0 } + r.pts.last(),
+            android.graphics.RectF(34 * d, 34 * d, m.width - 34 * d, m.height - 30 * d), m.width, m.height, ren.tileSize())
+        // Finds the finger position of a spot on the route by looking, the way a person would.
+        val km = r.totalKm * .85
+        val hit = (0 until m.width step 6).flatMap { x -> (0 until m.height step 6).map { x.toFloat() to it.toFloat() } }
+            .minByOrNull { ren.away(r.pointAt(km), it.first, it.second, m.width, m.height) }!!
+        fun touch(what: Int, x: Float, y: Float) = android.view.MotionEvent.obtain(0, 0, what, x, y, 0).let { m.dispatchTouchEvent(it); it.recycle() }
+        touch(android.view.MotionEvent.ACTION_DOWN, hit.first, hit.second)
+        touch(android.view.MotionEvent.ACTION_MOVE, hit.first, hit.second - 200)
+        snap("edit-drag")
+        touch(android.view.MotionEvent.ACTION_UP, hit.first, hit.second - 200)
+        settle { !TripEngine.changing }
+        assertEquals(listOf(true, true, false), TripEngine.trip!!.vias.map { it.stop })
+        assertTrue(TripEngine.trip!!.vias[2].lat > r.pointAt(km).lat + .3)
+        snap("edit-after")
+        // Choosing another way for the last part replaces the point just dragged there.
+        val end = LatLon(regina.lat, regina.lon)
+        val mid = LatLon(moosomin.lat, moosomin.lon)
+        val all = com.jason.roadtrip.core.Ways.sort(listOf(straight(listOf(mid, end)), straight(listOf(mid, LatLon(49.3, -103.0), end))))
+        assertEquals(2, all.size)
+        a.ways = MainActivity.Ways(2, "Moosomin to Regina", all, -1)
+        a.takeWay(0)
+        settle { !TripEngine.changing }
+        assertEquals(2, TripEngine.trip!!.vias.size)
+        snap("ways")
+        a.takeWay(1)
+        settle { !TripEngine.changing }
+        assertTrue(TripEngine.trip!!.vias[2].lat < 49.7)
+        TripEngine.clearTrip()
+        TripEngine.renameTrip(TripEngine.saved[0].id, "Client visit")
+        snap("saved")
     }
 
     @Test @Config(sdk = [34], qualifiers = "w412dp-h915dp-420dpi")

@@ -78,6 +78,15 @@ object Search {
         Near(it, s.km, s.offKm)
     }.filter { it.offKm < 7 }.distinctBy { it.place.name + it.place.detail }.sortedBy { it.offKm }.take(40)
 
+    /** What's at a spot pressed on the map. From far out ([town]), that means the nearest town. */
+    fun at(p: LatLon, town: Boolean): Place {
+        val l = runCatching {
+            parse(Http.get("https://photon.komoot.io/reverse?lat=${f5(p.lat)}&lon=${f5(p.lon)}&limit=1&lang=en" + if (town) "&radius=30&layer=city" else ""))
+        }.getOrDefault(emptyList())
+        val f = l.firstOrNull() ?: return Place("Dropped pin", "", p.lat, p.lon)
+        return if (town) f else Place(f.name, f.detail, p.lat, p.lon)
+    }
+
     fun parse(body: String): List<Place> {
         val a = JSONObject(body).getJSONArray("features")
         return (0 until a.length()).mapNotNull { i ->
@@ -134,13 +143,13 @@ object Router {
             .put("directions_type", "instructions")
             .put("locations", JSONArray(listOf(a, b).map { JSONObject().put("lat", it.lat).put("lon", it.lon) })).toString(), "application/json")
         val l = runCatching { parseWays(ask(JSONObject().put("alternates", 3))) }.getOrDefault(emptyList())
-        Thread.sleep(1000)
-        val osrm = runCatching {
+        if (l.isNotEmpty()) return l
+        return try {
             parseOsrmWays(Http.get("https://routing.openstreetmap.de/routed-car/route/v1/driving/" +
                 "${f5(a.lon)},${f5(a.lat)};${f5(b.lon)},${f5(b.lat)}?overview=full&geometries=polyline6&annotations=duration&steps=true&alternatives=3"))
-        }.getOrDefault(emptyList())
-        if (l.isEmpty() && osrm.isEmpty()) throw java.io.IOException("the route service isn't answering")
-        return l + osrm
+        } catch (e: Exception) {
+            throw java.io.IOException("The route service isn't answering. Try again in a minute.")
+        }
     }
 
     fun parseWays(body: String): List<Route> {

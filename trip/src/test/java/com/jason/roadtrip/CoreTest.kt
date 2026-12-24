@@ -5,6 +5,8 @@ import com.jason.roadtrip.core.StopKind
 import com.jason.roadtrip.core.LatLon
 import com.jason.roadtrip.core.Own
 import com.jason.roadtrip.core.RoadReport
+import com.jason.roadtrip.core.Move
+import com.jason.roadtrip.core.Turn
 import com.jason.roadtrip.core.Turns
 import com.jason.roadtrip.core.Pace
 import com.jason.roadtrip.core.Planner
@@ -268,6 +270,41 @@ class CoreTest {
         assertEquals(50.45, run(wrong)[1].at!!.lat, 0.0)
         // No signal for the lookup isn't a reason to fail either.
         assertNull(MapsShare.locate(r.take(1), near) { _, _ -> throw java.io.IOException("x") }[0].at)
+    }
+
+    @Test fun stopsMoveAndRoadsChange() {
+        fun stop(n: String) = Via(n, 50.0, -100.0 - n[0].code, true)
+        fun point(lat: Double) = Via("", lat, -101.0, false)
+        val l = listOf(point(1.0), stop("A"), point(2.0), stop("B"), point(3.0), stop("C"), point(4.0))
+        fun show(v: List<Via>) = v.joinToString(" ") { if (it.stop) it.name else "${it.lat.toInt()}" }
+        // Only the points around the two stops that swap are dropped.
+        assertEquals("B A C 4", show(Edits.move(l, l[1], 1)))
+        assertEquals("1 A C B", show(Edits.move(l, l[5], -1)))
+        assertEquals(l, Edits.move(l, l[1], -1))
+        val p = listOf(LatLon(8.0, 0.0), LatLon(9.0, 0.0))
+        assertEquals("8 9 A 2 B 3 C 4", show(Edits.shape(l, 0, p)))
+        assertEquals("1 A 2 B 8 9 C 4", show(Edits.shape(l, 2, p)))
+        assertEquals("1 A 2 B 3 C", show(Edits.shape(l, 3, emptyList())))
+    }
+
+    @Test fun otherWaysAreToldApart() {
+        fun way(mid: Double): Route {
+            val pts = listOf(LatLon(50.0, -100.0), LatLon(50.0, -101.0), LatLon(mid, -102.0), LatLon(50.0, -103.0), LatLon(50.0, -104.0))
+                .zipWithNext().flatMap { (a, b) -> (0 until 50).map { k -> LatLon(a.lat + (b.lat - a.lat) * k / 50, a.lon + (b.lon - a.lon) * k / 50) } } + LatLon(50.0, -104.0)
+            return Route.build(pts, listOf(Triple(0, pts.size - 1, 10_000.0)))
+        }
+        val w = com.jason.roadtrip.core.Ways.sort(listOf(way(50.0), way(50.002), way(50.5)))
+        assertEquals(2, w.size)
+        assertTrue(w[0].through.isEmpty())
+        // One point is enough to bring the router back to it, and it lies where the roads differ.
+        assertEquals(1, w[1].through.size)
+        assertTrue(w[1].through[0].lat > 50.4)
+        assertTrue(com.jason.roadtrip.core.Ways.same(way(50.001), way(50.0)))
+        assertFalse(com.jason.roadtrip.core.Ways.same(way(50.5), way(50.0)))
+        val r = way(50.0).apply { turns = listOf(Turn(0.0, Move.RIGHT, "", "PTH 1 West", ""), Turn(100.0, Move.RIGHT, "", "16", ""), Turn(260.0, Move.RIGHT, "", "Highway 1", ""), Turn(totalKm, Move.ARRIVE, "", "", "")) }
+        assertEquals("Hwy 16, Hwy 1", com.jason.roadtrip.core.Ways.roads(r))
+        assertEquals(50.9, Router.parseRoad("""[{"edges":[{"correlated_lat":50.9,"correlated_lon":-101.1}]}]""")!!.lat, 0.0)
+        assertNull(Router.parseRoad("""[{"edges":null}]"""))
     }
 
     @Test fun readsOtherDirectionLinks() {

@@ -33,7 +33,16 @@ It's a Car App Library app in the navigation category, so unlike the parked apps
 
 ## Use
 
-1. On the phone, search for a place, or in Google Maps open a place, tap Share and pick **Plan road trip**.
+1. On the phone, search for a place or press and hold on the map. Tap **Edit route** to work on it:
+   - **Other routes** shows up to four ways to drive it, or one part of it when there are stops, with the time each takes.
+   - Drag the route onto the road you want. Zoomed out it goes to a main road, zoomed in to any road.
+   - Move stops up or down, remove them, and change the start or destination. **Undo** goes back a step at a time.
+
+   Weather, stations and road reports are looked up when you tap **Done**.
+   Every trip is saved as you go. **Close trip** goes back to the list, where **Edit** renames, copies or deletes one.
+   A saved trip keeps its stops, route, start and times, and looks up the rest fresh when it's opened.
+
+   You can also share a place from Google Maps and pick **Plan road trip**.
    Directions work too: share them from Google Maps and their stops and dragged points come along. The
    road between those points is worked out again here, so drag the route where you care which way it goes.
    Google doesn't document that link format.

@@ -8,7 +8,6 @@ import com.jason.roadtrip.core.RoadReport
 import com.jason.roadtrip.core.Route
 import com.jason.roadtrip.core.Move
 import com.jason.roadtrip.core.Skip
-import com.jason.roadtrip.core.StopKind
 import com.jason.roadtrip.core.Turn
 import com.jason.roadtrip.core.Town
 import com.jason.roadtrip.core.Wx
@@ -33,9 +32,9 @@ object TripJson {
             .put("shape", Geo.encodePolyline(r.pts))
             .put("sec", JSONArray(r.cumSec.map { Math.round(it * 10) / 10.0 }))
             .put("limits", lim).put("wxAt", t.wxAt).put("gaps", JSONArray(t.gaps))
-            .put("vias", JSONArray(t.vias.map { JSONArray().put(it.name).put(it.lat).put(it.lon).put(it.stop).put(it.km).put(it.kind.name) }))
+            .put("vias", Edits.json(t.vias))
             .put("turns", JSONArray(r.turns.map { JSONArray().put(it.km).put(it.move.name).put(it.text).put(it.road).put(it.say) }))
-            .put("by", t.arriveBy)
+            .put("by", t.arriveBy).put("start", t.start?.let { placeJson(it) }).put("id", t.id)
             .put("roads", t.report?.let { p ->
                 JSONObject().put("at", p.at).put("missing", JSONArray(p.missing)).put("l", JSONArray(p.roads.map {
                     JSONArray().put(it.from).put(it.to).put(it.risk.name).put(it.title).put(JSONArray(it.more)).put(it.road).put(it.updated).put(it.event)
@@ -57,9 +56,6 @@ object TripJson {
     }
 
     private fun <T> JSONArray.list(f: (Int) -> T) = (0 until length()).map(f)
-
-    /** Older files say true or false for "overnight" here. */
-    private fun kind(s: String) = if (s == "true") StopKind.NIGHT else StopKind.entries.firstOrNull { it.name == s } ?: StopKind.PASS
 
     fun read(o: JSONObject): Trip {
         val pts = Geo.decodePolyline(o.getString("shape"))
@@ -99,9 +95,7 @@ object TripJson {
             o.getLong("wxAt"),
             o.getJSONArray("gaps").let { a -> a.list { a.getString(it) } },
             // Trips saved by older versions don't have this.
-            o.optJSONArray("vias")?.let { a ->
-                a.list { i -> a.getJSONArray(i).let { Via(it.getString(0), it.getDouble(1), it.getDouble(2), it.getBoolean(3), it.getDouble(4), kind(it.optString(5))) } }
-            } ?: emptyList(),
+            o.optJSONArray("vias")?.let { Edits.vias(it) } ?: emptyList(),
             o.optLong("by"),
             o.optJSONArray("skips")?.let { a ->
                 a.list { i -> a.getJSONArray(i).let { Skip(it.getDouble(0), it.getDouble(1), it.getDouble(2), it.getBoolean(3), it.getBoolean(4)) } }
@@ -116,6 +110,7 @@ object TripJson {
                     }
                 }, p.getJSONArray("missing").let { a -> a.list { k -> a.getString(k) } })
             },
+            o.optJSONObject("start")?.let { placeOf(it) }, o.optLong("id"),
         )
     }
 }

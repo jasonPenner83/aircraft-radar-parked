@@ -36,6 +36,9 @@ import android.widget.TextView
 import android.widget.Toast
 import com.jason.roadtrip.core.Geo
 import com.jason.roadtrip.core.LatLon
+import com.jason.roadtrip.render.letter
+import com.jason.roadtrip.net.Router
+import com.jason.roadtrip.core.Way
 import com.jason.roadtrip.core.Risk
 import com.jason.roadtrip.core.Settings
 import com.jason.roadtrip.core.Sky
@@ -61,10 +64,19 @@ class MainActivity : Activity() {
     private lateinit var search: EditText
     private lateinit var results: LinearLayout
     private lateinit var body: LinearLayout
+    private lateinit var scroll: ScrollView
+    /** Other ways to drive one leg of the trip, while choosing between them. */
+    internal var ways: Ways? = null
+    /** Driving time when editing began, to show what the changes cost. */
+    private var before = 0.0
+    private var backUsed = false
+    private var resume = false
+    private val back by lazy { android.window.OnBackInvokedCallback { leave() } }
     private var shown = false
     private var lastKey = ""
-    /** Set while the search box is picking a stop instead of a destination. */
-    private var addingStop = false
+    /** What the search box is picking. */
+    private enum class Pick { TRIP, STOP, START, END }
+    private var pick = Pick.TRIP
     private var pickedKind: StopKind? = null
     /** Where the last shared directions began, when that isn't where the phone is. Offered, never assumed. */
     private var otherStart: MapsShare.Point? = null
@@ -103,12 +115,16 @@ class MainActivity : Activity() {
         }
         root.addView(results)
         map = TripMapView(this)
+        map.onHold = { p, zoom -> holdDialog(p, zoom) }
+        map.onPoint = { v -> pointDialog(v) }
+        map.onWay = { x -> ways?.let { takeWay(it.all.indexOf(x)) } }
         root.addView(map, LinearLayout.LayoutParams(MATCH_PARENT, 0, 4f))
         body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(12), dp(16), dp(24))
         }
-        root.addView(ScrollView(this).apply { addView(body) }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 6f))
+        scroll = ScrollView(this).apply { addView(body) }
+        root.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 6f))
         root.setOnApplyWindowInsetsListener { v, i ->
             val s = i.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
             v.setPadding(s.left, s.top, s.right, s.bottom)
@@ -144,11 +160,16 @@ class MainActivity : Activity() {
         TripEngine.acquireGps()
         if (TripEngine.driving && !DriveService.running) DriveService.start(this)
         lastKey = ""
+        if (resume) TripEngine.beginEdit()
+        resume = false
         refresh()
     }
 
     override fun onStop() {
         shown = false
+        // The look-ups shouldn't wait for someone to come back.
+        resume = TripEngine.editing
+        TripEngine.endEdit()
         TripEngine.unlisten(changed)
         TripEngine.releaseGps()
         super.onStop()
@@ -208,7 +229,7 @@ class MainActivity : Activity() {
         otherStart = start.takeIf { !TripEngine.driving && it.at != null && here != null && Geo.km(it.at, here) > 25 }
         TripEngine.planTrip(
             Place(MapsShare.shortName(end.name), "From Google Maps", at.lat, at.lon),
-            from = if (here == null) start.at else null, vias = vias,
+            start = if (here == null) start.at?.let { Place(MapsShare.shortName(start.name), "", it.lat, it.lon) } else null, vias = vias,
         )
     }
 
@@ -241,7 +262,7 @@ class MainActivity : Activity() {
     private fun clearSearch() {
         otherStart = null
         hideKeyboard()
-        addingStop = false
+        pick = Pick.TRIP
         search.hint = "Where to?"
         search.setText("")
         search.clearFocus()
@@ -250,14 +271,15 @@ class MainActivity : Activity() {
     }
 
     private fun choose(p: Place) {
-        if (addingStop && TripEngine.trip != null) {
-            clearSearch()
-            val kind = pickedKind
-            if (kind != null) TripEngine.addStop(p, kind) else kindDialog(p.name) { TripEngine.addStop(p, it) }
-            return
-        }
+        val what = if (TripEngine.trip == null) Pick.TRIP else pick
+        val kind = pickedKind
         clearSearch()
-        TripEngine.planTrip(p)
+        when (what) {
+            Pick.TRIP -> TripEngine.planTrip(p)
+            Pick.STOP -> if (kind != null) TripEngine.addStop(p, kind) else kindDialog(p.name) { TripEngine.addStop(p, it) }
+            Pick.START -> TripEngine.startFrom(p)
+            Pick.END -> TripEngine.reshape(ahead(), p)
+        }
     }
 
     // ---- trip ----
@@ -270,10 +292,31 @@ class MainActivity : Activity() {
         if (e.guiding) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // Rebuild the list only when something in it changed, not on every GPS fix.
-        val key = "${e.busy}|${e.error}|${e.driving}|${e.trip?.hashCode()}|${e.trip?.report?.at}|${e.plan?.hashCode()}|${e.wxNow}|${e.fuelPct()?.toInt()}|${e.truckAt}|${e.recents.size}|${e.startGapKm() > 5}|${e.guide}|${e.held}"
+        val key = "${e.busy}|${e.error}|${e.driving}|${e.trip?.hashCode()}|${e.trip?.report?.at}|${e.plan?.hashCode()}|${e.wxNow}|${e.fuelPct()?.toInt()}|${e.truckAt}|${e.saved.hashCode()}|${e.editing}|${e.canUndo}|${ways?.hashCode()}|${ways?.now}|${e.startGapKm() > 5}|${e.guide}|${e.held}"
         if (key == lastKey) return
         lastKey = key
         body.removeAllViews()
+        val edit = e.editing && e.trip != null
+        if (!edit || e.error != null) ways = null
+        if (edit && before == 0.0) before = e.trip!!.route.totalSec else if (!edit) before = 0.0
+        map.edit = edit
+        map.ways = ways?.others() ?: emptyList()
+        // More map while working on it.
+        val share = if (edit) 5.5f else 4f
+        (map.layoutParams as LinearLayout.LayoutParams).let {
+            if (it.weight != share) {
+                it.weight = share
+                (scroll.layoutParams as LinearLayout.LayoutParams).weight = 10 - share
+                map.requestLayout()
+                scroll.requestLayout()
+                scroll.scrollTo(0, 0)
+            }
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 33 && edit != backUsed) {
+            backUsed = edit
+            if (edit) onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, back)
+            else onBackInvokedDispatcher.unregisterOnBackInvokedCallback(back)
+        }
         e.error?.let { body.addView(label(it, 15f, Ink.RED).pad(0, 0, 0, 10)) }
         e.busy?.let { body.addView(label("$it…", 15f, Ink.ROUTE).pad(0, 0, 0, 10)) }
         val t = e.trip
@@ -282,6 +325,7 @@ class MainActivity : Activity() {
             if (e.busy == null) empty()
             return
         }
+        if (edit) return if (ways != null) wayList(t, ways!!) else editor(t)
         val total = t.route.totalKm - e.kmNow
         body.addView(label(t.dest.name, 24f, Ink.TEXT, true))
         body.addView(label("Arrive ${e.time(p.arrival, t.offsetAt(t.route.totalKm))}", 18f, Ink.TEXT).pad(0, 2, 0, 0))
@@ -301,7 +345,7 @@ class MainActivity : Activity() {
             body.addView(note("This trip starts where you are. The Google Maps link started somewhere else.", Ink.DIM))
             body.addView(button("Start from $name instead", false) {
                 otherStart = null
-                e.planTrip(t.dest, t.departEpoch, s.at, t.vias, t.arriveBy)
+                e.startFrom(s.at?.let { Place(if (s.name == "Your location") "Shared start" else name, "", it.lat, it.lon) })
             }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
         }
         // Sleeping "in Saskatoon" still needs an actual bed.
@@ -310,6 +354,7 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
         }
         viaText(t.vias)?.let { body.addView(label(it, 14f, Ink.TEXT).pad(0, 0, 0, 12)) }
+        body.addView(button("Edit route", false) { e.beginEdit() }, LinearLayout.LayoutParams(MATCH_PARENT, dp(50)).apply { bottomMargin = dp(8) })
         body.addView(row(
             if (e.driving) button("End drive", true) { e.endDrive() }
             else button("Start drive", true) { e.startDrive(); DriveService.start(this) },
@@ -321,7 +366,7 @@ class MainActivity : Activity() {
         ).pad(0, 8, 0, 0))
         body.addView(row(
             button(if (e.wxNow) "Weather: right now" else "Weather: as you drive", false) { e.toggleWx() },
-            button("Clear trip", false) { e.clearTrip() },
+            button("Close trip", false) { e.clearTrip() },
         ).pad(0, 8, 0, 0))
         body.addView(row(
             button("Add a stop", false) { addDialog() },
@@ -375,8 +420,13 @@ class MainActivity : Activity() {
 
     private fun empty() {
         body.addView(label("Plan a trip", 22f, Ink.TEXT, true))
-        body.addView(label("Search for a place above, or plan the route in Google Maps, tap Share and pick Plan road trip.", 15f, Ink.DIM).pad(0, 4, 0, 14))
-        for (r in TripEngine.recents) body.addView(placeRow(r))
+        body.addView(label("Search for a place above, or press and hold on the map. Then tap Edit route to choose the roads and add stops.", 15f, Ink.DIM).pad(0, 4, 0, 14))
+        gone?.let { (s, at) ->
+            body.addView(button("Undo: put back ${s.title}", false) { gone = null; TripEngine.putBack(s, at) },
+                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
+        }
+        if (TripEngine.saved.isNotEmpty()) body.addView(label("Saved trips", 16f, Ink.TEXT, true).pad(0, 0, 0, 8))
+        for (s in TripEngine.saved) body.addView(savedRow(s))
         val b = button("Check for an app update", false) { update() }
         body.addView(b, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(12) })
     }
@@ -432,6 +482,211 @@ class MainActivity : Activity() {
         runCatching { startActivity(Intent(i).setPackage("com.google.android.apps.maps")) }
             .recoverCatching { startActivity(i) }
             .onFailure { toast("Google Maps isn't installed") }
+    }
+
+    // ---- saved trips ----
+
+    /** The trip just deleted and where it was, until something else is opened. */
+    private var gone: Pair<Saved, Int>? = null
+
+    private fun savedRow(s: Saved): View = LinearLayout(this).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        background = ripple(box(0xFF16212C.toInt(), 10))
+        setPadding(dp(14), dp(8), dp(8), dp(8))
+        addView(LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(label(s.title, 16f, Ink.TEXT, true))
+            if (s.detail.isNotEmpty()) addView(label(s.detail, 13f, Ink.DIM))
+            if (s.depart > TripEngine.now()) addView(label("Leaving ${TripEngine.time(s.depart, java.util.TimeZone.getDefault().getOffset(s.depart * 1000) / 1000)}", 13f, Ink.DIM))
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        addView(button("Edit", false) { savedDialog(s) }, LinearLayout.LayoutParams(WRAP_CONTENT, dp(48)).apply { leftMargin = dp(8) })
+        setOnClickListener { gone = null; clearSearch(); TripEngine.openTrip(s) }
+        layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(6) }
+    }
+
+    private fun savedDialog(s: Saved) = menu(s.title, listOf(
+        "Edit the route and stops" to { gone = null; clearSearch(); TripEngine.openTrip(s, edit = true) },
+        "Rename" to { renameDialog(s) },
+        "Make a copy" to { TripEngine.copyTrip(s) },
+        "Delete" to {
+            gone = s to TripEngine.saved.indexOfFirst { it.id == s.id }
+            TripEngine.deleteTrip(s.id)
+        },
+    ))
+
+    private fun renameDialog(s: Saved) {
+        val f = EditText(this).apply { setText(s.title); isSingleLine = true; selectAll() }
+        val pad = LinearLayout(this).apply { setPadding(dp(24), dp(8), dp(24), 0); addView(f, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)) }
+        AlertDialog.Builder(this).setTitle("Name this trip").setView(pad).setNegativeButton("Cancel", null)
+            .setPositiveButton("Save") { _, _ -> TripEngine.renameTrip(s.id, f.text.toString()) }.show()
+    }
+
+    private fun menu(title: String, opts: List<Pair<String, () -> Unit>>) {
+        AlertDialog.Builder(this).setTitle(title).setItems(opts.map { it.first }.toTypedArray()) { _, w -> opts[w].second() }.show()
+    }
+
+    // ---- working on the route ----
+
+    /** The ways to drive leg [leg]. [now] is the one the trip takes, or -1 for a road of the driver's own. */
+    internal class Ways(val leg: Int, val title: String, val all: List<Way>, var now: Int) {
+        fun others() = all.filterIndexed { i, _ -> i != now }
+    }
+
+    private fun ahead() = TripEngine.trip?.vias?.filter { it.km > TripEngine.kmNow } ?: emptyList()
+
+    /** Back steps out of the choice of ways first, then out of editing. */
+    private fun leave() {
+        if (ways != null) {
+            ways = null
+            refresh()
+        } else done()
+    }
+
+    private fun done() {
+        ways = null
+        if (pick != Pick.TRIP) clearSearch()
+        TripEngine.endEdit()
+    }
+
+    /** Changes wait their turn: two at once would lose the first. */
+    private fun change(f: () -> Unit) = if (TripEngine.changing) toast("Still working on the last change") else f()
+
+    private fun editor(t: Trip) {
+        val e = TripEngine
+        val left = t.route.totalSec - t.route.secAt(e.kmNow)
+        body.addView(label("${(t.route.totalKm - e.kmNow).toInt()} km, ${e.hm(left)} of driving", 18f, Ink.TEXT, true))
+        val more = t.route.totalSec - before
+        if (Math.abs(more) >= 60 && e.kmNow < 1) body.addView(label("${e.hm(Math.abs(more))} ${if (more > 0) "longer" else "shorter"} than before your changes", 14f, if (more > 0) Ink.AMBER else Ink.GREEN))
+        body.addView(row(
+            button("Other routes", false) { change { legDialog(t) } },
+            button("Undo", false) { if (e.canUndo) e.undo() else toast("Nothing to undo") },
+            button("Done", true) { done() },
+        ).pad(0, 10, 0, 10))
+        body.addView(label("Drag the route onto the road you want. Press and hold the map to add a stop there.", 14f, Ink.DIM).pad(0, 0, 0, 8))
+        val stops = ahead().filter { it.stop }
+        if (e.driving || e.kmNow >= 1) body.addView(place("From where you are", "", null))
+        else body.addView(place("From ${t.start?.name ?: "your location"}", "Tap to change", null) { change { startDialog() } })
+        for (v in ahead()) {
+            val i = stops.indexOf(v)
+            val moves = if (!v.stop) emptyList() else listOfNotNull(
+                if (i > 0) "↑" to { e.reshape(Edits.move(ahead(), v, -1)) } else null,
+                if (i < stops.size - 1) "↓" to { e.reshape(Edits.move(ahead(), v, 1)) } else null,
+            )
+            val name = if (v.stop) v.name else "Route point" + com.jason.roadtrip.core.Planner.townNear(t.towns, v.km).let { if (it.isEmpty()) "" else " near $it" }
+            body.addView(place(name, if (v.stop) v.kind.label else "Keeps the route on this road", v,
+                moves + ("✕" to { e.reshape(ahead() - v) })) { change { pointDialog(v) } })
+        }
+        body.addView(place("To ${t.dest.name}", "Tap to change", null) { startPicking(Pick.END, "Where to instead?") })
+        body.addView(button("Add a stop", false) { change { addDialog() } }, LinearLayout.LayoutParams(MATCH_PARENT, dp(50)).apply { topMargin = dp(4) })
+    }
+
+    /** A line in the list of places, with small buttons on the right. */
+    private fun place(name: String, detail: String, v: Via?, tools: List<Pair<String, () -> Unit>> = emptyList(), tap: (() -> Unit)? = null): View = LinearLayout(this).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        background = ripple(box(0xFF16212C.toInt(), 10))
+        setPadding(dp(14), dp(6), dp(6), dp(6))
+        minimumHeight = dp(56)
+        addView(LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(label(name, 16f, Ink.TEXT, v?.stop != false))
+            if (detail.isNotEmpty()) addView(label(detail, 13f, Ink.DIM))
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        for ((s, f) in tools) addView(button(s, false) { change(f) }.apply {
+            contentDescription = "${when (s) { "↑" -> "Earlier"; "↓" -> "Later"; else -> "Remove" }}: $name"
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(0, 0, 0, 0)
+        }, LinearLayout.LayoutParams(dp(48), dp(48)).apply { leftMargin = dp(6) })
+        if (tap != null) setOnClickListener { tap() }
+        layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(6) }
+    }
+
+    private fun startDialog() = menu("Where does it start?", listOf(
+        "My location" to { TripEngine.startFrom(null) },
+        "Search for a place" to { startPicking(Pick.START, "Where does it start?") },
+    ))
+
+    private fun pointDialog(v: Via) {
+        val e = TripEngine
+        val at = LatLon(v.lat, v.lon)
+        menu(if (v.stop) v.name else "Route point", listOfNotNull(
+            if (v.stop) "Change what it's for (${v.kind.label.lowercase()})" to { kindDialog(v.name) { e.setKind(at, it) } } else null,
+            (if (v.stop) "Remove this stop" else "Remove this point") to { change { e.removeStop(at) } },
+        ))
+    }
+
+    /** Pressing and holding the map. From far out that means a town, close up it means that very spot. */
+    private fun holdDialog(p: LatLon, zoom: Double) {
+        val e = TripEngine
+        fun named(f: (Place) -> Unit) {
+            toast("Looking up that spot")
+            io.execute {
+                val at = Search.at(p, zoom < 10)
+                main.post { if (!isFinishing && !isDestroyed) change { f(at) } }
+            }
+        }
+        if (e.trip == null) return menu("Here", listOf("Plan a trip to here" to { named { clearSearch(); e.planTrip(it) } }))
+        menu("Here", listOfNotNull(
+            "Add a stop here" to { named { at -> kindDialog(at.name) { k -> change { e.addStop(at, k) } } } },
+            "Run the route through here" to { change { e.pull(p, TripMapView.least(zoom), TripMapView.reach(zoom, p.lat), Double.NaN, null) } },
+            if (e.driving || e.kmNow >= 1) null else "Start here" to { named { e.startFrom(it) } },
+            "Make this the destination" to { named { e.reshape(ahead(), it) } },
+        ))
+    }
+
+    /** Which part of the trip to look at, when there are stops on the way. */
+    private fun legDialog(t: Trip) {
+        val e = TripEngine
+        val from = if (e.driving || e.kmNow >= 1) "Here" else t.start?.name ?: "Your location"
+        val stops = ahead().filter { it.stop }
+        val names = listOf(from) + stops.map { it.name } + t.dest.name
+        val kms = listOf(e.kmNow) + stops.map { it.km } + t.route.totalKm
+        if (stops.isEmpty()) return findWays(t, 0, "$from to ${t.dest.name}", kms[0], kms[1])
+        menu("Which part?", (0..stops.size).map { i -> "${names[i]} to ${names[i + 1]}".let { n -> n to { findWays(t, i, n, kms[i], kms[i + 1]) } } })
+    }
+
+    private fun findWays(t: Trip, leg: Int, title: String, a: Double, b: Double) {
+        toast("Looking for other routes")
+        io.execute {
+            val r = runCatching {
+                val l = com.jason.roadtrip.core.Ways.sort(Router.ways(t.route.pointAt(a), t.route.pointAt(b)))
+                Ways(leg, title, l, l.indexOfFirst { com.jason.roadtrip.core.Ways.same(it.route, t.route, a, b) })
+            }
+            main.post {
+                // The trip may have changed while this was on its way.
+                if (isFinishing || isDestroyed || TripEngine.trip?.route !== t.route || !TripEngine.editing) return@post
+                val w = r.getOrNull() ?: return@post toast(r.exceptionOrNull()?.message ?: "That didn't work")
+                if (w.all.size < 2 && w.now == 0) return@post toast("No other good route found. Drag the route where you want it.")
+                ways = w
+                refresh()
+            }
+        }
+    }
+
+    private fun wayList(t: Trip, w: Ways) {
+        val e = TripEngine
+        body.addView(label(w.title, 18f, Ink.TEXT, true))
+        body.addView(label("Tap a route here or on the map.", 14f, Ink.DIM).pad(0, 2, 0, 8))
+        val quickest = w.all.minOf { it.route.totalSec }
+        var n = 0
+        w.all.forEachIndexed { i, x ->
+            val mark = if (i == w.now) "✓" else letter(n)
+            if (i != w.now) n++
+            val more = x.route.totalSec - quickest
+            body.addView(place("$mark  ${e.hm(x.route.totalSec)}, ${x.route.totalKm.toInt()} km",
+                listOf(x.roads, if (more < 60) "Quickest" else "${e.hm(more)} longer", if (i == w.now) "Your route now" else "").filter { it.isNotEmpty() }.joinToString(". "), null) { takeWay(i) })
+        }
+        if (w.now < 0) body.addView(note("Right now this part follows a road you chose yourself. Picking one of these replaces it.", Ink.DIM))
+        body.addView(row(button("Undo", false) { if (e.canUndo) { ways = null; e.undo() } else toast("Nothing to undo") },
+            button("Back to editing", true) { leave() }).pad(0, 6, 0, 0))
+    }
+
+    /** [i] counts all the ways listed. */
+    internal fun takeWay(i: Int) = change {
+        val w = ways ?: return@change
+        if (i == w.now) return@change
+        w.now = i
+        TripEngine.reshape(Edits.shape(ahead(), w.leg, w.all[i].through))
     }
 
     // ---- dialogs ----
@@ -513,9 +768,13 @@ class MainActivity : Activity() {
     }
 
     private fun startAddingStop(kind: StopKind?) {
-        addingStop = true
         pickedKind = kind
-        search.hint = "Where do you want to stop?"
+        startPicking(Pick.STOP, "Where do you want to stop?")
+    }
+
+    private fun startPicking(what: Pick, hint: String) {
+        pick = what
+        search.hint = hint
         search.requestFocus()
         getSystemService(InputMethodManager::class.java).showSoftInput(search, 0)
     }
@@ -713,7 +972,10 @@ class MainActivity : Activity() {
     }
 }
 
-/** The route map on the phone: drag, pinch, double-tap to go back to the whole route. */
+/**
+ * The route map on the phone: drag, pinch, double-tap to go back to the whole route, press and hold
+ * to use a spot. While editing, the route itself can be dragged onto another road.
+ */
 class TripMapView(c: Context) : View(c) {
     private val tiles = TileStore(c) { invalidate() }
     private val ren = TripRenderer(tiles)
@@ -724,6 +986,78 @@ class TripMapView(c: Context) : View(c) {
         }
     private var freeAt = 0L
     private var fitFor: Any? = null
+
+    var edit = false
+        set(v) {
+            field = v
+            ren.edit = v
+        }
+    var ways: List<Way> = emptyList()
+        set(v) {
+            if (v == field) return
+            field = v
+            ren.ways = v
+            if (v.isNotEmpty()) free = false
+            invalidate()
+        }
+    var onHold: (LatLon, Double) -> Unit = { _, _ -> }
+    var onPoint: (Via) -> Unit = { }
+    /** Given the way that was tapped. */
+    var onWay: (Way) -> Unit = { }
+
+    /** A piece of the route, or a point on it, under the finger. */
+    private class Grab(val km: Double, val moving: Via?, val x: Float, val y: Float) {
+        var moved = false
+        var nowX = x
+        var nowY = y
+    }
+    private var grab: Grab? = null
+    private val slop = android.view.ViewConfiguration.get(c).scaledTouchSlop
+
+    private fun ahead() = TripEngine.trip?.vias?.filter { it.km > TripEngine.kmNow } ?: emptyList()
+    private fun away(q: LatLon, x: Float, y: Float) = ren.away(q, x, y, width, height)
+
+    /** What a finger at this spot would take hold of. */
+    private fun grabAt(x: Float, y: Float): Grab? {
+        val t = TripEngine.trip ?: return null
+        if (!edit || ways.isNotEmpty() || TripEngine.changing) return null
+        // Stops have names, so they don't slide around; a tap on one opens its menu instead.
+        if (ahead().any { it.stop && away(LatLon(it.lat, it.lon), x, y) < 20 }) return null
+        ahead().filter { !it.stop }.minByOrNull { away(LatLon(it.lat, it.lon), x, y) }
+            ?.takeIf { away(LatLon(it.lat, it.lon), x, y) < 24 }?.let { return Grab(it.km, it, x, y) }
+        val s = t.route.snap(ren.at(x, y, width, height), TripEngine.kmNow)
+        return if (away(t.route.pointAt(s.km), x, y) < 20) Grab(s.km, null, x, y) else null
+    }
+
+    /** True when the finger is busy with the route, so the map stays still. */
+    private fun pulling(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> grab = grabAt(e.x, e.y)
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> {
+                val had = grab != null
+                grab = null
+                if (had) invalidate()
+                return false
+            }
+            MotionEvent.ACTION_MOVE -> grab?.let {
+                if (!it.moved && kotlin.math.hypot(e.x - it.x, e.y - it.y) > slop) it.moved = true
+                it.nowX = e.x
+                it.nowY = e.y
+                free = true
+                invalidate()
+            }
+            MotionEvent.ACTION_UP -> grab?.let {
+                grab = null
+                val p = ren.at(e.x, e.y, width, height)
+                val zoom = ren.cam.zoom + ln(ren.tileSize() / 256.0) / ln(2.0)
+                if (it.moved) TripEngine.pull(p, least(zoom), reach(zoom, p.lat, resources.displayMetrics.density), it.km, it.moving)
+                else if (it.moving != null) onPoint(it.moving) else onHold(p, zoom)
+                invalidate()
+                return true
+            }
+        }
+        return grab != null
+    }
 
     private val scale = ScaleGestureDetector(c, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(d: ScaleGestureDetector): Boolean {
@@ -744,6 +1078,23 @@ class TripMapView(c: Context) : View(c) {
             return true
         }
 
+        override fun onLongPress(e: MotionEvent) {
+            if (TripEngine.guiding || ways.isNotEmpty()) return
+            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            onHold(ren.at(e.x, e.y, width, height), ren.cam.zoom + ln(ren.tileSize() / 256.0) / ln(2.0))
+        }
+
+        override fun onSingleTapUp(e: MotionEvent): Boolean {
+            if (!edit) return true
+            if (ways.isNotEmpty()) {
+                val p = ren.at(e.x, e.y, width, height)
+                ways.minByOrNull { w -> away(w.route.pointAt(w.route.snap(p).km), e.x, e.y) }
+                    ?.takeIf { w -> away(w.route.pointAt(w.route.snap(p).km), e.x, e.y) < 28 }?.let { onWay(it) }
+            } else ahead().filter { it.stop }.minByOrNull { away(LatLon(it.lat, it.lon), e.x, e.y) }
+                ?.takeIf { away(LatLon(it.lat, it.lon), e.x, e.y) < 24 }?.let { onPoint(it) }
+            return true
+        }
+
         override fun onDoubleTap(e: MotionEvent): Boolean {
             free = false
             invalidate()
@@ -757,6 +1108,7 @@ class TripMapView(c: Context) : View(c) {
 
     @android.annotation.SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (pulling(e)) return true
         scale.onTouchEvent(e)
         if (!scale.isInProgress) drag.onTouchEvent(e)
         return true
@@ -769,20 +1121,38 @@ class TripMapView(c: Context) : View(c) {
         val t = e.trip
         if (t?.route !== fitFor) {
             fitFor = t?.route
-            free = false
+            // While working on a stretch up close, the map stays put.
+            if (!edit) free = false
         }
-        val banner = if (e.guiding) 120 * d else 0f
-        if (free && e.guiding && System.currentTimeMillis() - freeAt > 20_000) free = false
-        if (!free && e.closeUp()) {
+        val banner = if (e.guiding && !edit) 120 * d else 0f
+        if (free && e.guiding && !edit && System.currentTimeMillis() - freeAt > 20_000) free = false
+        if (!free && !edit && e.closeUp()) {
             ren.cam.fit(TripRenderer.closeUp(e), RectF(34 * d, banner + 30 * d, width - 34 * d, height - 30 * d), width, height, ren.tileSize(), 16.0)
         } else if (!free) {
             val pts = t?.route?.pts?.let { p -> p.filterIndexed { i, _ -> i % (p.size / 400).coerceAtLeast(1) == 0 } + p.last() }
+                ?.plus(ways.flatMap { w -> w.route.pts.filterIndexed { i, _ -> i % 50 == 0 } })
             if (pts != null) ren.cam.fit(pts, RectF(34 * d, banner + 34 * d, width - 34 * d, height - 30 * d), width, height, ren.tileSize())
             else TripEngine.here?.let { ren.cam.fit(listOf(it), RectF(0f, 0f, width.toFloat(), height.toFloat()), width, height, ren.tileSize(), 9.0) }
         }
         ren.map(c, width, height, RectF(0f, 0f, width.toFloat(), height.toFloat()))
         ren.route(c, width, height, e)
-        if (e.guiding) ren.turn(c, RectF(8 * d, 8 * d, width - 8 * d, banner), e)
+        grab?.takeIf { it.moved }?.let { g ->
+            val r = t?.route ?: return@let
+            val near = if (g.moving != null) ahead().filter { it !== g.moving } else ahead()
+            // Tied to the route a little way off on both sides, or to the next point if that's closer.
+            val a = maxOf(near.lastOrNull { it.km < g.km }?.km ?: e.kmNow, g.km - r.totalKm * .08)
+            val b = minOf(near.firstOrNull { it.km > g.km }?.km ?: r.totalKm, g.km + r.totalKm * .08)
+            ren.pulled(c, width, height, g.nowX, g.nowY, listOf(r.pointAt(a), r.pointAt(b)))
+        }
+        if (e.guiding && !edit) ren.turn(c, RectF(8 * d, 8 * d, width - 8 * d, banner), e)
+    }
+
+    companion object {
+        /** From far out a finger covers kilometres, so only bigger roads can be meant. */
+        fun least(zoom: Double) = if (zoom < 8.5) "primary" else if (zoom < 11) "secondary" else if (zoom < 13.5) "tertiary" else null
+
+        /** About a finger's width, in km. */
+        fun reach(zoom: Double, lat: Double, dp: Float = 2.6f) = 40.0 * dp * 40075 * kotlin.math.cos(Math.toRadians(lat)) / (256 * Math.pow(2.0, zoom))
     }
 
     fun close() = tiles.close()
