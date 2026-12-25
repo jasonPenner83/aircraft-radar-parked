@@ -18,7 +18,7 @@ on_exit() {
     screenshot failure || true
     adb shell uiautomator dump /sdcard/window.xml >/dev/null || true
     adb exec-out cat /sdcard/window.xml | grep -oE '(text|content-desc)="[^"]+"' || true
-    docker logs --tail 60 ha 2>&1 | cut -c1-250 || true
+    docker logs --tail 200 ha 2>&1 | grep -v size.txt | cut -c1-250 || true
     adb logcat -d | grep -E "AndroidRuntime|FATAL|FrontendUrlManager|FrontendViewModel" | tail -40 || true
   fi
   exit $status
@@ -60,6 +60,7 @@ for density in 160 140 213; do
   display=$(adb shell dumpsys display | grep -oE 'mDisplayId=[0-9]+' | cut -d= -f2 | sort -n | tail -1)
   [ "$display" -gt 0 ]
   adb shell am start --display "$display" -a android.intent.action.MAIN -n "$APP/$ACTIVITY"
-  wait_for_size '800x4[0-9]+'
+  # Chromium rounds a fraction of a pixel up at densities other than 160
+  wait_for_size '80[01]x48[01]'
   screenshot "car-$density"
 done
