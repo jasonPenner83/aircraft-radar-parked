@@ -1,0 +1,8 @@
+
+lovelace:
+  dashboards:
+    car-home:
+      mode: yaml
+      title: Car
+      filename: car.yaml
+      show_in_sidebar: true
