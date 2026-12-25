@@ -36,6 +36,8 @@ wait_for_size() {
   return 1
 }
 
+# The emulator's own launcher can be slow to start, and its "isn't responding" dialog would cover the app
+adb shell settings put global hide_error_dialogs 1
 adb install -r out/HA-Truck-x86_64.apk
 
 mkdir -p flows/subflows
