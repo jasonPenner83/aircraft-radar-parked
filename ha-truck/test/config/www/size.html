@@ -6,7 +6,7 @@
   setInterval(() => {
     const size = `${parent.innerWidth}x${parent.innerHeight}`;
     document.getElementById("size").textContent = size;
-    fetch(`/local/size.txt?size=${size}`);
+    fetch(`/local/size.txt?size=${size}`, { cache: "no-store" });
   }, 1000);
 </script>
 </body>
