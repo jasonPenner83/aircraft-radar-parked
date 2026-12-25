@@ -1,0 +1,150 @@
+# Builds HA Truck: the official Home Assistant Android app at a fixed release, changed into an Android Auto parked
+# app (see ha-truck/README.md). It is tested on an emulator with a car-sized second screen against a real Home
+# Assistant, then published to the "ha-truck-latest" release.
+name: HA Truck Build
+
+on:
+  push:
+    branches: ["**"]
+    paths: ["ha-truck/**", ".github/workflows/ha-truck.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ha-truck-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  EXPECTED_CERT_SHA256: 3db57d61f4ea5ce0b0b2935539103dc6faed32d44ca84c5c98ed78193ec2dc18
+  APK: upstream/app/build/outputs/apk/minimal/release/app-minimal-release.apk
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get the official app and apply the truck changes
+        run: |
+          VERSION=$(cat ha-truck/UPSTREAM_VERSION)
+          git clone --depth 1 --branch "$VERSION" https://github.com/home-assistant/android upstream
+          git -C upstream apply --verbose "$PWD/ha-truck/truck.patch"
+          python3 ha-truck/truck_manifest.py upstream/app/src/main/AndroidManifest.xml
+          for module in app wear automotive; do
+            cp upstream/.github/mock-google-services.json "upstream/$module/google-services.json"
+          done
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Build for the phone and for the test emulator
+        working-directory: upstream
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+          KEYSTORE_PATH: ${{ github.workspace }}/ci/debug.keystore
+          KEYSTORE_PASSWORD: android
+          KEYSTORE_ALIAS: androiddebugkey
+          KEYSTORE_ALIAS_PASSWORD: android
+        run: |
+          mkdir -p ../out
+          for abi in x86_64 arm64-v8a; do
+            ./gradlew :app:assembleMinimalRelease "-Pabis=$abi" --stacktrace
+            cp "../$APK" "../out/HA-Truck-$abi.apk"
+          done
+
+      - name: Check signing key and manifest
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" verify --print-certs out/HA-Truck-arm64-v8a.apk | tee certs.txt
+          grep -q "$EXPECTED_CERT_SHA256" certs.txt || { echo "::error::Signed with another key"; exit 1; }
+          "$BT/aapt2" dump badging out/HA-Truck-arm64-v8a.apk | grep -E "^package|^application-label:|native-code"
+          "$BT/aapt2" dump xmltree --file AndroidManifest.xml out/HA-Truck-arm64-v8a.apk > manifest.txt
+          grep -E "appCategory|CAR_LAUNCHER" manifest.txt
+          grep -q "CAR_LAUNCHER" manifest.txt
+          if grep -E "gms.car.application|CarAppService" manifest.txt; then
+            echo "::error::The app still declares a car app, so Android Auto won't list it as a parked app"; exit 1
+          fi
+          grep -c "E: intent-filter" manifest.txt
+          ls -l out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apks
+          path: out/*.apk
+
+  test:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: apks
+          path: out
+
+      - name: Start Home Assistant with a dashboard that reports its size
+        run: |
+          git clone --depth 1 --branch "$(cat ha-truck/UPSTREAM_VERSION)" https://github.com/home-assistant/android upstream
+          cp -r upstream/.github/e2e/homeassistant ha-config
+          cp -r ha-truck/test/config/. ha-config/
+          cat ha-truck/test/lovelace.yaml >> ha-config/configuration.yaml
+          docker run -d --name ha -p 8123:8123 -v "$PWD/ha-config:/config" ghcr.io/home-assistant/home-assistant:stable
+          timeout 180 sh -c 'until curl -sf http://localhost:8123/manifest.json >/dev/null; do sleep 2; done'
+
+      - name: Install Maestro
+        run: |
+          curl -fsSL -o maestro.zip https://github.com/mobile-dev-inc/Maestro/releases/download/cli-2.14.0/maestro.zip
+          unzip -q maestro.zip -d "$HOME"
+          echo "$HOME/maestro/bin" >> "$GITHUB_PATH"
+
+      - name: Allow KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Sign in on the phone, then open on the car screen
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_7
+          disable-animations: true
+          script: bash ha-truck/test/run.sh
+
+  publish:
+    needs: test
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/project-thread-b9z6el'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: apks
+          path: out
+
+      - name: Publish to the ha-truck-latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ha-truck-latest
+        run: |
+          mv out/HA-Truck-arm64-v8a.apk out/HA-Truck.apk
+          echo "${{ github.run_number }}" > out/version.txt
+          NOTES="HA Truck build ${{ github.run_number }}, from Home Assistant for Android $(cat ha-truck/UPSTREAM_VERSION) (${GITHUB_SHA::7}).
+
+          Install HA-Truck.apk with KingInstaller + Shizuku, so that Android Auto lists it."
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --title "HA Truck (latest build)" --notes "$NOTES" --target "$GITHUB_SHA" --latest=false
+          gh release upload "$TAG" out/HA-Truck.apk out/version.txt --clobber
+          gh release edit "$TAG" --notes "$NOTES"

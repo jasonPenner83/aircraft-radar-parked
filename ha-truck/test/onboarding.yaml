@@ -1,0 +1,21 @@
+appId: io.homeassistant.companion.android.truck
+---
+# Sign-in reuses the flows of the official app, which run.sh copies next to this file.
+- runFlow: subflows/enter-address.yaml
+- runFlow: subflows/login.yaml
+- extendedWaitUntil:
+    visible: "How would you like to name this device?"
+    timeout: 60000
+- tapOn:
+    text: "Save"
+    retryTapIfNoChange: true
+# Which of these screens show depends on the Android version and the server address
+- repeat:
+    times: 6
+    commands:
+      - tapOn:
+          text: "Got it|Do not share my location|Less secure: Do not allow this app to know when you're home"
+          optional: true
+      - tapOn:
+          text: "Next|Do not allow"
+          optional: true

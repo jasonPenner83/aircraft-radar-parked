@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<!-- Shows the size of the page around it, and requests a URL with that size so that it lands in the server log. -->
+<body style="margin:0;background:#0d0f10;color:#fff;font:48px sans-serif;display:grid;place-items:center;height:100vh">
+<div id="size"></div>
+<script>
+  setInterval(() => {
+    const size = `${parent.innerWidth}x${parent.innerHeight}`;
+    document.getElementById("size").textContent = size;
+    fetch(`/local/size.txt?size=${size}`);
+  }, 1000);
+</script>
+</body>
