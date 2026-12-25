@@ -1,0 +1,25 @@
+# Road Trip with Ferrostar giving the directions: a test build beside the real app, on its own release.
+name: Road Trip Ferrostar Test
+
+on:
+  push:
+    branches: ["**"]
+    paths: ["trip-ferrostar/**", ".github/workflows/trip-ferrostar.yml"]
+
+permissions:
+  contents: write
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: What the route service sends
+        run: |
+          ask() {
+            curl -sS -m 60 -w '\nHTTP %{http_code}\n' -H 'Content-Type: application/json' -A 'RoadTrip-test' -o "$1.json" https://valhalla1.openstreetmap.de/route -d "{\"format\":\"osrm\",\"units\":\"kilometers\",\"costing\":\"auto\",\"banner_instructions\":true,\"voice_instructions\":true,\"filters\":{\"action\":\"include\",\"attributes\":[\"shape_attributes.speed\",\"shape_attributes.speed_limit\",\"shape_attributes.time\",\"shape_attributes.length\"]},\"locations\":$2}"
+            ls -la "$1.json"; echo "BEGIN $1"; gzip -9c "$1.json" | base64 -w 4000; echo "END $1"; sleep 2
+          }
+          ask town '[{"lat":49.8951,"lon":-97.1384},{"lat":49.8075,"lon":-97.1325}]'
+          ask via '[{"lat":49.8951,"lon":-97.1384},{"lat":49.9728,"lon":-98.2926,"type":"via","radius":60},{"lat":49.8469,"lon":-99.9531}]'
+          ask long '[{"lat":49.8951,"lon":-97.1384},{"lat":53.5462,"lon":-113.4937}]'
