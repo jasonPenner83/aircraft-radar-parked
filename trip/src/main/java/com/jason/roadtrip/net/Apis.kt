@@ -1,0 +1,481 @@
+package com.jason.roadtrip.net
+
+import com.jason.roadtrip.core.Geo
+import com.jason.roadtrip.core.LatLon
+import com.jason.roadtrip.core.Move
+import com.jason.roadtrip.core.Poi
+import com.jason.roadtrip.core.Route
+import com.jason.roadtrip.core.StopKind
+import com.jason.roadtrip.core.Town
+import com.jason.roadtrip.core.Turn
+import com.jason.roadtrip.core.Turns
+import com.jason.roadtrip.core.Wx
+import com.jason.roadtrip.core.WxPoint
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.util.Locale
+
+data class Place(val name: String, val detail: String, val lat: Double, val lon: Double)
+
+internal fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
+private fun f5(d: Double) = String.format(Locale.US, "%.5f", d)
+private fun f4(d: Double) = String.format(Locale.US, "%.4f", d)
+private fun JSONObject.str(k: String) = if (isNull(k)) "" else optString(k, "").trim()
+
+/** Place search: Photon (OpenStreetMap data). */
+object Search {
+    fun find(q: String, near: LatLon?): List<Place> {
+        val bias = near?.let { "&lat=${f5(it.lat)}&lon=${f5(it.lon)}&zoom=6&location_bias_scale=0.3" } ?: ""
+        return parse(Http.get("https://photon.komoot.io/api/?limit=8&lang=en&q=${enc(q)}$bias"))
+    }
+
+    /** Somewhere to stop, near a place on the route. */
+    class Near(val place: Place, val km: Double, val offKm: Double, val pump: String? = null, val addsMin: Double? = null) {
+        fun offText() = when {
+            addsMin == null -> if (offKm < .3) "Right by the route" else "${Turns.distance(offKm)} off the route"
+            addsMin < 1 -> "Adds less than a minute"
+            else -> "Adds about ${Math.round(addsMin)} min"
+        } + if (pump != null) ", $pump next door" else ""
+
+        /** Gas next door is worth a small detour: it saves a separate stop. */
+        val cost get() = (addsMin ?: (offKm * 2)) - if (pump != null) 4 else 0
+    }
+
+    /** A gas station close enough to call it one stop. */
+    fun pumpBy(pois: List<Poi>, lat: Double, lon: Double) =
+        pois.filter { it.fuel }.map { it to Geo.km(it.lat, it.lon, lat, lon) }.filter { it.second < .4 }.minByOrNull { it.second }?.first?.name
+
+    private fun tags(k: StopKind) = when (k) {
+        StopKind.FAST_FOOD -> listOf("amenity:fast_food")
+        StopKind.RESTAURANT -> listOf("amenity:restaurant")
+        StopKind.FUEL -> listOf("amenity:fuel")
+        StopKind.NIGHT -> listOf("tourism:hotel", "tourism:motel")
+        else -> listOf("highway:rest_area", "highway:services", "amenity:cafe")
+    }
+
+    /** Places of one kind around [km] along the route, the ones that cost the least time first. */
+    fun near(route: Route, km: Double, kind: StopKind, pois: List<Poi> = emptyList()): List<Near> {
+        val p = route.pointAt(km)
+        val found = if (kind == StopKind.FUEL && pois.any { it.fuel && Math.abs(it.km - km) < 12 })
+            pois.filter { it.fuel && Math.abs(it.km - km) < 12 }.map { Place(it.name, if (it.open24) "Open 24 h" else "", it.lat, it.lon) }
+        else {
+            val body = Http.get("https://photon.komoot.io/reverse?lat=${f5(p.lat)}&lon=${f5(p.lon)}&radius=9&limit=50&lang=en" +
+                tags(kind).joinToString("") { "&osm_tag=$it" })
+            parse(body)
+        }
+        val l = nearOf(found, route, km)
+        if (l.isEmpty()) return l
+        // Measured from well outside the town, so a stop on the way in or out counts for what it costs.
+        val add = runCatching { Router.detours(route.pointAt(km - 8), l.map { LatLon(it.place.lat, it.place.lon) }, route.pointAt(km + 8)) }
+            .onFailure { android.util.Log.w("RoadTrip", "detours: ${it.message} ${(it as? Http.Status)?.body?.take(200)}") }.getOrNull()
+        return l.mapIndexed { i, n -> Near(n.place, n.km, n.offKm, if (kind == StopKind.FUEL) null else pumpBy(pois, n.place.lat, n.place.lon), add?.getOrNull(i)) }
+            .sortedBy { it.cost }.take(8)
+    }
+
+    fun nearOf(l: List<Place>, route: Route, km: Double): List<Near> = l.map {
+        val s = route.snap(LatLon(it.lat, it.lon), km - 25, km + 25)
+        Near(it, s.km, s.offKm)
+    }.filter { it.offKm < 7 }.distinctBy { it.place.name + it.place.detail }.sortedBy { it.offKm }.take(40)
+
+    /** What's at a spot pressed on the map. From far out ([town]), that means the nearest town. */
+    fun at(p: LatLon, town: Boolean): Place {
+        val l = runCatching {
+            parse(Http.get("https://photon.komoot.io/reverse?lat=${f5(p.lat)}&lon=${f5(p.lon)}&limit=1&lang=en" + if (town) "&radius=30&layer=city" else ""))
+        }.getOrDefault(emptyList())
+        val f = l.firstOrNull() ?: return Place("Dropped pin", "", p.lat, p.lon)
+        return if (town) f else Place(f.name, f.detail, p.lat, p.lon)
+    }
+
+    fun parse(body: String): List<Place> {
+        val a = JSONObject(body).getJSONArray("features")
+        return (0 until a.length()).mapNotNull { i ->
+            val f = a.getJSONObject(i)
+            val c = f.getJSONObject("geometry").getJSONArray("coordinates")
+            val p = f.getJSONObject("properties")
+            val street = listOf(p.str("housenumber"), p.str("street")).filter { it.isNotEmpty() }.joinToString(" ")
+            val name = p.str("name").ifEmpty { street }.ifEmpty { return@mapNotNull null }
+            val detail = listOf(street, p.str("city"), p.str("state"), p.str("country"))
+                .filter { it.isNotEmpty() && it != name }.distinct().joinToString(", ")
+            Place(name, detail, c.getDouble(1), c.getDouble(0))
+        }.distinctBy { it.name + it.detail }
+    }
+}
+
+/** Routes and speed limits: Valhalla on FOSSGIS's public server, with FOSSGIS's OSRM as the fallback. */
+object Router {
+    private const val VALHALLA = "https://valhalla1.openstreetmap.de"
+
+    /** Drives through [pts] in order. */
+    fun route(pts: List<LatLon>, heading: Double = Double.NaN): Route {
+        val locs = JSONArray()
+        pts.forEachIndexed { i, p ->
+            val o = JSONObject().put("lat", p.lat).put("lon", p.lon)
+            // Points in between don't split the trip. The radius lets the router pick the right side of
+            // a divided highway; without it, a point on the wrong side means a long loop back.
+            if (i == 0 && !heading.isNaN()) o.put("heading", heading.toInt())
+            if (i in 1 until pts.size - 1) o.put("type", "via").put("radius", 60)
+            locs.put(o)
+        }
+        val req = JSONObject()
+            .put("costing", "auto")
+            .put("units", "kilometers")
+            .put("directions_type", "instructions")
+            .put("locations", locs)
+        val first = try {
+            return parseValhalla(Http.post("$VALHALLA/route", req.toString(), "application/json"))
+        } catch (e: Exception) {
+            e
+        }
+        try {
+            // Valhalla refuses very long routes; OSRM doesn't.
+            return parseOsrm(Http.get("https://routing.openstreetmap.de/routed-car/route/v1/driving/" +
+                pts.joinToString(";") { "${f5(it.lon)},${f5(it.lat)}" } +
+                "?overview=full&geometries=polyline6&annotations=duration&steps=true"))
+        } catch (e: Exception) {
+            throw java.io.IOException("No route: ${first.message}; ${e.message}")
+        }
+    }
+
+    /** Different ways from [a] to [b], the router's favourite first. Often there's only one on a long drive. */
+    fun ways(a: LatLon, b: LatLon): List<Route> {
+        fun ask(more: JSONObject) = Http.post("$VALHALLA/route", more.put("costing", "auto").put("units", "kilometers")
+            .put("directions_type", "instructions")
+            .put("locations", JSONArray(listOf(a, b).map { JSONObject().put("lat", it.lat).put("lon", it.lon) })).toString(), "application/json")
+        val l = runCatching { parseWays(ask(JSONObject().put("alternates", 3))) }.getOrDefault(emptyList())
+        if (l.isNotEmpty()) return l
+        return try {
+            parseOsrmWays(Http.get("https://routing.openstreetmap.de/routed-car/route/v1/driving/" +
+                "${f5(a.lon)},${f5(a.lat)};${f5(b.lon)},${f5(b.lat)}?overview=full&geometries=polyline6&annotations=duration&steps=true&alternatives=3"))
+        } catch (e: Exception) {
+            throw java.io.IOException("The route service isn't answering. Try again in a minute.")
+        }
+    }
+
+    fun parseWays(body: String): List<Route> {
+        val o = JSONObject(body)
+        val more = o.optJSONArray("alternates") ?: JSONArray()
+        return listOf(parseTrip(o.getJSONObject("trip"))) + (0 until more.length()).map { parseTrip(more.getJSONObject(it).getJSONObject("trip")) }
+    }
+
+    fun parseOsrmWays(body: String): List<Route> = JSONObject(body).getJSONArray("routes").let { a -> (0 until a.length()).map { parseOsrm(a.getJSONObject(it)) } }
+
+    /**
+     * The nearest road of at least [least] importance to a spot tapped on the map. From far out a finger
+     * covers kilometres, and without this the route would run off to some farm road.
+     */
+    fun roadNear(p: LatLon, least: String): LatLon? = parseRoad(Http.post("$VALHALLA/locate", JSONObject().put("costing", "auto")
+        .put("locations", JSONArray().put(JSONObject().put("lat", p.lat).put("lon", p.lon)
+            .put("search_filter", JSONObject().put("min_road_class", least)))).toString(), "application/json"))
+
+    fun parseRoad(body: String): LatLon? {
+        val e = JSONArray(body).getJSONObject(0).optJSONArray("edges") ?: return null
+        return e.optJSONObject(0)?.let { LatLon(it.getDouble("correlated_lat"), it.getDouble("correlated_lon")) }
+    }
+
+    fun parseValhalla(body: String): Route = parseTrip(JSONObject(body).getJSONObject("trip"))
+
+    private fun parseTrip(trip: JSONObject): Route {
+        val legs = trip.getJSONArray("legs")
+        val pts = ArrayList<LatLon>()
+        val sec = ArrayList<Triple<Int, Int, Double>>()
+        val steps = ArrayList<Triple<Int, JSONObject, Boolean>>()
+        for (i in 0 until legs.length()) {
+            val leg = legs.getJSONObject(i)
+            val base = pts.size
+            pts += Geo.decodePolyline(leg.getString("shape"))
+            val man = leg.getJSONArray("maneuvers")
+            for (j in 0 until man.length()) {
+                val m = man.getJSONObject(j)
+                steps += Triple(base + m.getInt("begin_shape_index"), m, i == legs.length() - 1)
+                sec += Triple(base + m.getInt("begin_shape_index"), base + m.getInt("end_shape_index"), m.getDouble("time"))
+            }
+        }
+        val r = Route.build(pts, sec)
+        // Every point the route goes through ends a leg with an "arrive"; only the last one is real.
+        r.turns = steps.mapNotNull { (at, m, last) -> Turns.valhalla(m, r.cumKm[at])?.takeIf { last || it.move != Move.ARRIVE } }
+        return r
+    }
+
+    fun parseOsrm(body: String): Route = parseOsrm(JSONObject(body).getJSONArray("routes").getJSONObject(0))
+
+    private fun parseOsrm(r: JSONObject): Route {
+        val pts = Geo.decodePolyline(r.getString("geometry"))
+        val legs = r.getJSONArray("legs")
+        fun turns(route: Route) = route.apply {
+            val steps = (0 until legs.length()).flatMap { l ->
+                val a = legs.getJSONObject(l).optJSONArray("steps") ?: JSONArray()
+                (0 until a.length()).map { a.getJSONObject(it) to (l == legs.length() - 1) }
+            }
+            val all = steps.sumOf { it.first.optDouble("distance", 0.0) }.coerceAtLeast(1.0)
+            var done = 0.0
+            turns = steps.mapNotNull { (s, last) ->
+                val km = done / all * totalKm
+                done += s.optDouble("distance", 0.0)
+                Turns.osrm(s, km)?.takeIf { last || it.move != Move.ARRIVE }
+            }
+        }
+        val d = (0 until legs.length()).flatMap { l ->
+            val a = legs.getJSONObject(l).getJSONObject("annotation").getJSONArray("duration")
+            (0 until a.length()).map { a.getDouble(it) }
+        }
+        if (d.size != pts.size - 1) return turns(Route.build(pts, listOf(Triple(0, pts.size - 1, r.getDouble("duration")))))
+        return turns(Route.build(pts, d.mapIndexed { i, t -> Triple(i, i + 1, t) }))
+    }
+
+    /** Minutes each place adds to driving from [a] to [b]. Null where it can't be reached. */
+    fun detours(a: LatLon, l: List<LatLon>, b: LatLon): List<Double?> {
+        fun at(p: LatLon) = JSONObject().put("lat", p.lat).put("lon", p.lon)
+        // Two short lists rather than everywhere-to-everywhere, which the shared server refuses.
+        fun ask(from: List<LatLon>, to: List<LatLon>) = Http.post("$VALHALLA/sources_to_targets", JSONObject()
+            .put("sources", JSONArray(from.map(::at))).put("targets", JSONArray(to.map(::at))).put("costing", "auto").toString(), "application/json")
+        val into = ask(listOf(a), l + b)
+        Thread.sleep(1000)
+        return parseDetours(into, ask(l, listOf(b)), l.size)
+    }
+
+    fun parseDetours(into: String, out: String, n: Int): List<Double?> {
+        fun t(o: JSONArray, i: Int, j: Int) = o.getJSONArray(i).getJSONObject(j).let { if (it.isNull("time")) null else it.getDouble("time") }
+        val x = JSONObject(into).getJSONArray("sources_to_targets")
+        val y = JSONObject(out).getJSONArray("sources_to_targets")
+        val straight = t(x, 0, n) ?: throw java.io.IOException("no way through")
+        return (0 until n).map { i ->
+            val a = t(x, 0, i)
+            val b = t(y, i, 0)
+            if (a == null || b == null) null else ((a + b - straight) / 60).coerceAtLeast(0.0)
+        }
+    }
+
+    /** Fills in posted limits from the map, a stretch at a time. A stretch that fails stays unknown. */
+    fun loadLimits(route: Route, fromKm: Double = 0.0, progress: () -> Unit = {}): Int {
+        var a = route.index(fromKm)
+        var got = 0
+        var misses = 0
+        while (a < route.pts.size - 1) {
+            var b = a + 1
+            while (b < route.pts.size - 1 && route.cumKm[b + 1] - route.cumKm[a] < 120 && b - a < 8000) b++
+            runCatching {
+                val req = JSONObject()
+                    .put("encoded_polyline", Geo.encodePolyline(route.pts.subList(a, b + 1)))
+                    .put("shape_match", "walk_or_snap")
+                    .put("costing", "auto")
+                    .put("filters", JSONObject().put("action", "include").put("attributes",
+                        JSONArray(listOf("edge.speed_limit", "edge.begin_shape_index", "edge.end_shape_index", "shape"))))
+                got += applyLimits(route, a, Http.post("$VALHALLA/trace_attributes", req.toString(), "application/json"))
+                misses = 0
+            }.onFailure { misses++ }
+            if (misses >= 2) break // the server is down or stalled; don't keep the plan waiting
+            progress()
+            a = b
+            if (a < route.pts.size - 1) Thread.sleep(1200) // shared server: about one request a second
+        }
+        return got
+    }
+
+    fun applyLimits(route: Route, base: Int, body: String): Int {
+        val o = JSONObject(body)
+        val edges = o.getJSONArray("edges")
+        // Indices point into the matched shape. That's our own points when the walk matched exactly;
+        // if it had to snap, place each edge by position instead.
+        val shape = o.str("shape").takeIf { it.isNotEmpty() }?.let { Geo.decodePolyline(it) }
+        var n = 0
+        var near = route.cumKm[base]
+        for (i in 0 until edges.length()) {
+            val e = edges.getJSONObject(i)
+            val lim = e.optDouble("speed_limit", 0.0)
+            var from = base + e.optInt("begin_shape_index")
+            var to = base + e.optInt("end_shape_index")
+            val s = shape?.getOrNull(e.optInt("begin_shape_index"))
+            val t = shape?.getOrNull(e.optInt("end_shape_index"))
+            val same = s == null || (from < route.pts.size && Geo.km(s, route.pts[from]) < 0.02)
+            if (!same && s != null && t != null) {
+                val ks = route.snap(s, near - 1, near + 30).km
+                val kt = route.snap(t, ks, ks + 30).km
+                from = route.index(ks)
+                to = route.index(kt)
+                near = ks
+            }
+            if (lim !in 5.0..160.0) continue
+            for (k in from until to.coerceAtMost(route.pts.size - 1)) {
+                route.limit[k] = lim
+                n++
+            }
+        }
+        return n
+    }
+}
+
+/** Hourly forecasts at points along the route: Open-Meteo. */
+object Forecast {
+    private const val VARS = "temperature_2m,apparent_temperature,rain,showers,snowfall,snow_depth," +
+        "weather_code,visibility,wind_speed_10m,wind_gusts_10m,is_day"
+
+    fun load(route: Route, kms: List<Double>, days: Int): String {
+        val p = kms.map { route.pointAt(it) }
+        val url = "https://api.open-meteo.com/v1/forecast?latitude=${p.joinToString(",") { f4(it.lat) }}" +
+            "&longitude=${p.joinToString(",") { f4(it.lon) }}&hourly=$VARS&timeformat=unixtime&timezone=auto" +
+            "&forecast_days=${days.coerceIn(1, 16)}"
+        // One quick retry: this answers in under a second when it's well.
+        return runCatching { String(Http.bytes(url, readMs = 10_000)) }.getOrElse {
+            Thread.sleep(1500)
+            String(Http.bytes(url, readMs = 15_000))
+        }
+    }
+
+    fun parse(body: String, kms: List<Double>, names: List<String>): List<WxPoint> {
+        val arr = if (body.trimStart().startsWith("[")) JSONArray(body) else JSONArray().put(JSONObject(body))
+        return (0 until minOf(arr.length(), kms.size)).map { i ->
+            val o = arr.getJSONObject(i)
+            val h = o.getJSONObject("hourly")
+            val t = h.getJSONArray("time")
+            fun col(k: String) = h.optJSONArray(k)
+            fun JSONArray?.d(j: Int, def: Double) = if (this == null || isNull(j)) def else getDouble(j)
+            val code = col("weather_code")
+            val temp = col("temperature_2m")
+            val feels = col("apparent_temperature")
+            val rain = col("rain")
+            val shw = col("showers")
+            val snow = col("snowfall")
+            val depth = col("snow_depth")
+            val vis = col("visibility")
+            val wind = col("wind_speed_10m")
+            val gust = col("wind_gusts_10m")
+            val day = col("is_day")
+            WxPoint(
+                kms[i], names[i], o.optInt("utc_offset_seconds"),
+                LongArray(t.length()) { t.getLong(it) },
+                (0 until t.length()).map { j ->
+                    if (temp == null || temp.isNull(j) || code == null || code.isNull(j)) null
+                    else Wx(
+                        code.getInt(j), temp.getDouble(j), feels.d(j, temp.getDouble(j)), snow.d(j, 0.0),
+                        rain.d(j, 0.0) + shw.d(j, 0.0), depth.d(j, 0.0), vis.d(j, 20000.0),
+                        wind.d(j, 0.0), gust.d(j, 0.0), day.d(j, 1.0) > 0.5,
+                    )
+                },
+            )
+        }
+    }
+}
+
+/** Fuel, rest areas and town names beside the route: OpenStreetMap through Overpass. */
+object Along {
+    private val HOSTS = listOf(
+        "https://overpass-api.de/api/interpreter",
+        "https://overpass.private.coffee/api/interpreter",
+    )
+
+    class Found(val pois: List<Poi>, val towns: List<Town>)
+
+    fun query(line: List<LatLon>): String {
+        val pts = line.joinToString(",") { "${f4(it.lat)},${f4(it.lon)}" }
+        // The box is only there to make the server's search quicker.
+        val box = "${f4(line.minOf { it.lat } - .1)},${f4(line.minOf { it.lon } - .15)}," +
+            "${f4(line.maxOf { it.lat } + .1)},${f4(line.maxOf { it.lon } + .15)}"
+        return "[out:json][timeout:25][bbox:$box];(" +
+            "nwr[amenity=fuel](around:2500,$pts);" +
+            "nwr[highway~\"^(services|rest_area)$\"](around:1000,$pts);" +
+            "node[place~\"^(city|town|village)$\"](around:8000,$pts););out center tags;"
+    }
+
+    /** Overpass can answer 200 with an error page, or with a partial list and a remark. */
+    fun complete(body: String): Boolean {
+        val o = runCatching { JSONObject(body) }.getOrNull() ?: return false
+        return o.has("elements") && !o.optString("remark").contains("error", true)
+    }
+
+    /**
+     * Looks the route up in stretches of about 250 km. Returns raw answers, so parsing can be tested.
+     * The public Overpass servers are often busy; one that fails is skipped for the rest of the
+     * route, and Photon, which also knows gas stations and towns, covers what's left.
+     */
+    fun load(route: Route): List<String> {
+        val out = ArrayList<String>()
+        val hosts = HOSTS.toMutableList()
+        var a = 0
+        while (a < route.pts.size - 1) {
+            var b = a + 1
+            while (b < route.pts.size - 1 && route.cumKm[b + 1] - route.cumKm[a] < 250) b++
+            val body = "data=" + enc(query(Geo.simplify(route.pts.subList(a, b + 1), 0.4)))
+            var got: String? = null
+            while (got == null && hosts.isNotEmpty()) {
+                val h = hosts.first()
+                got = try {
+                    val r = String(Http.bytes(h, body.toByteArray(), "application/x-www-form-urlencoded", 15_000))
+                    if (complete(r)) r else throw java.io.IOException("incomplete: ${r.takeLast(300)}")
+                } catch (e: Exception) {
+                    android.util.Log.w("RoadTrip", "$h: ${e.message}")
+                    hosts.removeAt(0)
+                    null
+                }
+            }
+            out += got ?: viaPhoton(route, route.cumKm[a], route.cumKm[b])
+            a = b
+            if (a < route.pts.size - 1) Thread.sleep(1000)
+        }
+        return out
+    }
+
+    /** The same lookup through Photon: stations and towns around a point every 30 km. */
+    private fun viaPhoton(route: Route, fromKm: Double, toKm: Double): String {
+        val els = JSONArray()
+        var km = fromKm
+        while (km <= toKm) {
+            val p = route.pointAt(km)
+            els.addPhoton(Http.get("https://photon.komoot.io/reverse?lat=${f4(p.lat)}&lon=${f4(p.lon)}&radius=17&limit=40&lang=en" +
+                "&osm_tag=amenity:fuel&osm_tag=highway:services&osm_tag=highway:rest_area" +
+                "&osm_tag=place:city&osm_tag=place:town&osm_tag=place:village"))
+            km += 30
+            Thread.sleep(400)
+        }
+        return JSONObject().put("elements", els).toString()
+    }
+
+    internal fun JSONArray.addPhoton(body: String) {
+        val a = JSONObject(body).getJSONArray("features")
+        for (i in 0 until a.length()) {
+            val f = a.getJSONObject(i)
+            val c = f.getJSONObject("geometry").getJSONArray("coordinates")
+            val p = f.getJSONObject("properties")
+            put(JSONObject().put("type", p.str("osm_type")).put("id", p.optLong("osm_id"))
+                .put("lat", c.getDouble(1)).put("lon", c.getDouble(0))
+                .put("tags", JSONObject().put(p.str("osm_key"), p.str("osm_value")).put("name", p.str("name"))))
+        }
+    }
+
+    fun parse(bodies: List<String>, route: Route): Found {
+        val pois = ArrayList<Poi>()
+        val towns = ArrayList<Town>()
+        val seen = HashSet<String>()
+        for (body in bodies) {
+            val els = JSONObject(body).getJSONArray("elements")
+            for (i in 0 until els.length()) {
+                val e = els.getJSONObject(i)
+                if (!seen.add(e.optString("type") + e.optLong("id"))) continue
+                val t = e.optJSONObject("tags") ?: continue
+                val at = e.optJSONObject("center") ?: e
+                val p = LatLon(at.optDouble("lat"), at.optDouble("lon"))
+                if (p.lat.isNaN()) continue
+                val place = t.str("place")
+                if (place.isNotEmpty()) {
+                    val name = t.str("name:en").ifEmpty { t.str("name") }
+                    if (name.isEmpty()) continue
+                    val s = route.snap(p)
+                    if (s.offKm > 9) continue
+                    towns += Town(s.km, s.offKm, name, listOf("city", "town", "village").indexOf(place))
+                    continue
+                }
+                if (t.str("access") in listOf("private", "no") || t.str("disused") == "yes") continue
+                val fuel = t.str("amenity") == "fuel"
+                // Skip pumps that only sell diesel or are for trucks with a card-lock account.
+                if (fuel && (t.str("hgv") == "only" || t.str("fuel:octane_87") == "no" ||
+                        t.str("name").contains("cardlock", true) || t.str("name").contains("card lock", true))) continue
+                val s = route.snap(p)
+                if (s.offKm > 2.6) continue
+                val name = t.str("brand").ifEmpty { t.str("name") }.ifEmpty { t.str("operator") }
+                    .ifEmpty { if (fuel) "Gas station" else "Rest area" }
+                pois += Poi(s.km, s.offKm, p.lat, p.lon, name, fuel, t.str("opening_hours") == "24/7")
+            }
+        }
+        return Found(pois.sortedBy { it.km }, towns)
+    }
+}

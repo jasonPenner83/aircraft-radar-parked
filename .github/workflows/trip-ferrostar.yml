@@ -1,0 +1,105 @@
+# Road Trip with Ferrostar giving the directions: a test app that installs beside the real one. Tests
+# it, builds it and publishes it to its own release, "trip-ferrostar-latest". It shares nothing with
+# Road Trip's own build and release (trip.yml, "trip-latest").
+name: Road Trip Ferrostar Test
+
+on:
+  push:
+    branches: ["**"]
+    paths: ["trip-ferrostar/**", ".github/workflows/trip-ferrostar.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: trip-ferrostar-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  EXPECTED_CERT_SHA256: 3db57d61f4ea5ce0b0b2935539103dc6faed32d44ca84c5c98ed78193ec2dc18
+  FERROSTAR: "0.61.0"
+  FERROSTAR_SHA256: f9075cdcb0168d5db2f893dbe03a89873fef969c748d38bae63e14d88df950ee
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # The tests run on this machine, and the published library only has the Android builds.
+      - uses: actions/cache@v4
+        id: lib
+        with:
+          path: ferrostar-lib
+          key: ferrostar-${{ runner.os }}-${{ env.FERROSTAR_SHA256 }}
+
+      - name: Build Ferrostar's library for the tests
+        if: steps.lib.outputs.cache-hit != 'true'
+        run: |
+          curl -sSfL -A 'RoadTrip-test' -o crate.tgz "https://static.crates.io/crates/ferrostar/ferrostar-$FERROSTAR.crate"
+          echo "$FERROSTAR_SHA256  crate.tgz" | sha256sum -c
+          mkdir -p "$RUNNER_TEMP/fs" ferrostar-lib
+          tar xzf crate.tgz -C "$RUNNER_TEMP/fs"
+          cargo build --release --locked --manifest-path "$RUNNER_TEMP/fs/ferrostar-$FERROSTAR/Cargo.toml"
+          cp "$RUNNER_TEMP/fs/ferrostar-$FERROSTAR/target/release/libferrostar.so" ferrostar-lib/
+
+      - name: Test and build APK
+        run: |
+          export FERROSTAR_LIB="$PWD/ferrostar-lib"
+          chmod +x gradlew
+          trip-ferrostar/prepare.sh
+          ./gradlew -p trip-ferrostar -I "$PWD/trip/mirror.init.gradle.kts" testDebugUnitTest assembleRelease -PversionCode=${{ github.run_number }} --stacktrace
+
+      # Doesn't fail the build: the shared server being busy says nothing about the app.
+      - name: Live check
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          LIVE: "1"
+        run: |
+          export FERROSTAR_LIB="$PWD/ferrostar-lib"
+          ./gradlew -p trip-ferrostar -I "$PWD/trip/mirror.init.gradle.kts" testDebugUnitTest --tests '*FerroLiveTest*' --console=plain
+
+      - name: Check signing key and contents
+        run: |
+          APK=trip-ferrostar/build/outputs/apk/release/trip-ferrostar-release.apk
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" verify --print-certs "$APK" | tee certs.txt
+          GOT=$(grep -m1 'SHA-256 digest' certs.txt | awk '{print $NF}')
+          if [ "$GOT" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "::error::APK signed with $GOT, expected $EXPECTED_CERT_SHA256"; exit 1
+          fi
+          # It must never be able to install over the real app.
+          "$BT/aapt2" dump badging "$APK" | grep "package: name='com.jason.roadtrip.ferrostar'"
+          unzip -l "$APK" | grep 'lib/arm64-v8a/libferrostar.so'
+          unzip -l "$APK" | grep 'lib/arm64-v8a/libjnidispatch.so'
+          mkdir -p out
+          cp "$APK" out/FerrostarTrip.apk
+          echo "${{ github.run_number }}" > out/version.txt
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: FerrostarTrip-${{ github.run_number }}
+          path: |
+            out/*
+            trip-ferrostar/build/shots/*.png
+
+      - name: Publish to its own release
+        if: github.ref == 'refs/heads/claude/project-thread-57oak3'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view trip-ferrostar-latest >/dev/null 2>&1 || \
+            gh release create trip-ferrostar-latest --prerelease --title "Ferrostar Trip (test build)" --notes "Test build." --target "$GITHUB_SHA" --latest=false
+          gh release upload trip-ferrostar-latest out/FerrostarTrip.apk out/version.txt --clobber
+          gh release edit trip-ferrostar-latest --notes "Ferrostar Trip build 0.${{ github.run_number }} (${GITHUB_SHA::7}): Road Trip with Ferrostar giving the directions. Installs beside Road Trip and doesn't change it.
+
+          First install: download FerrostarTrip.apk and install it with KingInstaller + Shizuku, the same way as Road Trip."

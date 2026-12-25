@@ -1,0 +1,113 @@
+# Road Trip
+
+A road trip companion for the truck's screen. It shows the whole drive, gives turn-by-turn
+directions, and speaks up when something matters. It can also run beside Google Maps.
+
+It's a Car App Library app in the navigation category, so unlike the parked apps it works while driving.
+
+- **Route map** coloured by the weather you'll meet: blue is fine, amber needs care, red is bad
+  (freezing rain, heavy or blowing snow, near-zero visibility, dangerous wind).
+- **Timeline** along the bottom with the time, sky and temperature for each part of the drive at the
+  hour you'll be there. The cloud button swaps to the weather there right now.
+- **Turn-by-turn**: the next turn with its distance, how long until you get there and at what time, with
+  planned stops counted in. Spoken with the phone's own voice, on screen only, or off. Close to a turn the
+  timeline makes room for a close-up map. Leaving the route gets a new one in about ten seconds.
+- **Your own stops**: break, gas, fast food, restaurant, overnight, or just pass through. Each has its own
+  length (Settings) that counts in every later time, and a stop of ten minutes or more restarts the break clock.
+  **Add a stop** lists towns ahead with the time you'd be there, then real places
+  around the one you pick, ranked by the minutes they add to the drive. A station next door is pointed out, and
+  the tank is filled there when that beats stopping for fuel later.
+- **Road reports**: conditions, closures and incidents from Manitoba, Saskatchewan, Alberta and Ontario 511.
+  The coloured edge of the route is the road surface, the line itself is the weather, a red triangle is a
+  closure. They describe the road now, not when you get there, and refresh every half hour. Reports more than
+  two days old are thrown away.
+- **Arrival**: time in the destination's own time zone, conditions then, and the 12 hours after.
+- **Stops**: fuel planned from tank size, fuel use and what's in the tank, always above a reserve;
+  breaks on a set interval, combined with fuel when they fall close together.
+- **Nights and deadlines**: mark a stop as overnight and set when you need to arrive. The last
+  morning's start is worked back from that time with half an hour in hand (10 AM at the latest), and
+  the plan shows how much time is to spare. Without a night on the way it shows when to leave.
+- **Pace meter**: speed against the posted limit, and what the extra speed buys over the rest of the
+  drive: minutes saved, fuel cost, and whether it forces another fuel stop.
+- **Reminders** for fuel, breaks and bad weather ahead pop up over whatever is on the car screen.
+
+## Use
+
+1. On the phone, search for a place or press and hold on the map. Tap **Edit route** to work on it:
+   - **Other routes** shows up to four ways to drive it, or one part of it when there are stops, with the time each takes.
+   - Drag the route onto the road you want. Zoomed out it goes to a main road, zoomed in to any road.
+   - Move stops up or down, remove them, and change the start or destination. **Undo** goes back a step at a time.
+
+   Weather, stations and road reports are looked up when you tap **Done**.
+   Every trip is saved as you go. **Close trip** goes back to the list, where **Edit** renames, copies or deletes one.
+   A saved trip keeps its stops, route, start and times, and looks up the rest fresh when it's opened.
+
+   You can also share a place from Google Maps and pick **Plan road trip**.
+   Directions work too: share them from Google Maps and their stops and dragged points come along. The
+   road between those points is worked out again here, so drag the route where you care which way it goes.
+   Google doesn't document that link format.
+   The trip always starts where the phone is. If the link started elsewhere, the app offers that start as a button.
+   Tap a stop of yours to change what it's for or remove it. Tap a planned fuel or break stop to skip it, to
+   be guided right up to it, or to swap a break for food nearby.
+2. Check **Fuel** and **Leave**, and set the truck's numbers once under **Settings**.
+3. Tap **Start drive**. Prefer Google Maps' directions? Tap **Open in Google Maps** to send it the same stops;
+   Road Trip's own directions go quiet so two voices don't talk over each other. Tap **Directions** to bring them back.
+   **Share my ETA** opens the share sheet with your arrival time.
+4. Tap the fuel button on the car screen (or **Filled up** on the phone) after filling.
+
+Parked for an hour and a half at an overnight stop, the drive pauses itself. Tap **Start drive** in the morning.
+
+On the car screen, **Ahead** lists what's coming; tap a planned stop to skip it or be guided to it.
+The search button adds a stop; the speaker button mutes the directions.
+
+## How the numbers work
+
+- Speed and fuel: Natural Resources Canada says 120 km/h burns about 20% more than 100 km/h. The app
+  uses `(12000 + v²) / 22000`, which is constant rolling drag plus air drag that fits that figure.
+- The pace meter compares against holding the posted limit, only on stretches posted 80 km/h or more.
+- Arrival times use normal road speeds plus the planned stops. There's **no live traffic**; Google Maps
+  has that. Reported closures are shown, but the route isn't moved around them.
+- Fuel level comes from the truck if Sync 3 shares it. Otherwise it's estimated from distance and speed,
+  and corrected whenever Home Assistant passes on the truck's own reading (see below).
+- For a trip more than 12 hours away the plan assumes a full tank at the start, whatever is in it today.
+- A skipped break counts as taken, so the next one is timed from there.
+- A stop of ten minutes counts as a break.
+
+- Directions come from the same open map as the route. They have no lanes, and a recent road change may be missing; signs win.
+- A new route after a wrong turn keeps the weather, stations and limits that still apply, so it only needs one request.
+  It needs a signal. Without one the old route stays up and it tries again, a little less often each time.
+
+## Fuel level from Home Assistant
+
+A Ford integration in Home Assistant knows the tank level, a little late: the truck reports around key on
+and key off. An automation sends it to the phone through the companion app, so Road Trip needs no login
+and no VPN:
+
+```yaml
+action: notify.mobile_app_<phone>
+data:
+  message: command_broadcast_intent
+  data:
+    ttl: 7200  # a late reading is still useful after a dead zone
+    priority: high
+    intent_package_name: com.jason.roadtrip
+    intent_action: com.jason.roadtrip.FUEL
+    intent_extras: "pct:{{ level }},at:{{ reported_at_epoch_seconds }}"
+```
+
+## Data
+
+All free and keyless, for personal use. Routes and limits: Valhalla and OSRM hosted by FOSSGIS.
+Stations, rest areas, towns: OpenStreetMap through Overpass, or Photon by komoot when Overpass is busy.
+Search: Photon. Weather:
+Open-Meteo. Road reports: the provinces' 511 services as republished by Esri Canada, because their own
+interfaces need a registered key. Esri's copy of Saskatchewan's stopped in December 2025, so that province needs
+a free key from hotline.gov.sk.ca, pasted under **Settings**. It stays on the phone. Map tiles: OpenStreetMap, fetched only for what's on screen and kept 7 days, as their
+[policy](https://operations.osmfoundation.org/policies/tiles/) requires.
+
+## Build
+
+The "Road Trip Build" workflow tests, builds, signs and publishes to the `trip-latest` release. First
+install: **KingInstaller + Shizuku**, as with the other apps.
+
+`LIVE=1 ./gradlew :trip:testDebugUnitTest --tests '*LiveTest*'` plans a real trip on the public servers.
