@@ -32,7 +32,7 @@ jobs:
         id: apks
         with:
           path: out
-          key: ha-truck-${{ hashFiles('ha-truck/UPSTREAM_VERSION', 'ha-truck/truck.patch', 'ha-truck/truck_manifest.py', '.github/workflows/ha-truck.yml') }}
+          key: ha-truck-${{ hashFiles('ha-truck/UPSTREAM_VERSION', 'ha-truck/truck.patch', 'ha-truck/truck_manifest.py') }}
 
       - name: Get the official app and apply the truck changes
         if: steps.apks.outputs.cache-hit != 'true'
@@ -132,6 +132,8 @@ jobs:
           arch: x86_64
           target: google_apis
           profile: pixel_7
+          cores: 4
+          ram-size: 4096M
           disable-animations: true
           script: bash ha-truck/test/run.sh
 

@@ -36,8 +36,11 @@ wait_for_size() {
   return 1
 }
 
-# The emulator's own launcher can be slow to start, and its "isn't responding" dialog would cover the app
+# The emulator's own launcher hangs while it starts, and its "isn't responding" dialog covers the app. Let it settle,
+# hide later dialogs, and stop the launcher to close one that already shows.
 adb shell settings put global hide_error_dialogs 1
+sleep 20
+adb shell am force-stop com.google.android.apps.nexuslauncher
 adb install -r out/HA-Truck-x86_64.apk
 
 mkdir -p flows/subflows
