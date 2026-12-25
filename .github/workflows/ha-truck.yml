@@ -27,7 +27,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # A change to the test alone reuses the last build
+      - uses: actions/cache@v4
+        id: apks
+        with:
+          path: out
+          key: ha-truck-${{ hashFiles('ha-truck/UPSTREAM_VERSION', 'ha-truck/truck.patch', 'ha-truck/truck_manifest.py', '.github/workflows/ha-truck.yml') }}
+
       - name: Get the official app and apply the truck changes
+        if: steps.apks.outputs.cache-hit != 'true'
         run: |
           VERSION=$(cat ha-truck/UPSTREAM_VERSION)
           git clone --depth 1 --branch "$VERSION" https://github.com/home-assistant/android upstream
@@ -38,13 +46,16 @@ jobs:
           done
 
       - uses: actions/setup-java@v4
+        if: steps.apks.outputs.cache-hit != 'true'
         with:
           distribution: temurin
           java-version: "25"
 
       - uses: gradle/actions/setup-gradle@v4
+        if: steps.apks.outputs.cache-hit != 'true'
 
       - name: Build for the phone and for the test emulator
+        if: steps.apks.outputs.cache-hit != 'true'
         working-directory: upstream
         env:
           VERSION_CODE: ${{ github.run_number }}
@@ -100,8 +111,10 @@ jobs:
           docker run -d --name ha -p 8123:8123 -v "$PWD/ha-config:/config" ghcr.io/home-assistant/home-assistant:stable
           timeout 180 sh -c 'until curl -sf http://localhost:8123/manifest.json >/dev/null; do sleep 2; done'
 
-      - name: Install Maestro
+      - name: Install Maestro and ImageMagick
         run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq imagemagick
           curl -fsSL -o maestro.zip https://github.com/mobile-dev-inc/Maestro/releases/download/cli-2.14.0/maestro.zip
           unzip -q maestro.zip -d "$HOME"
           echo "$HOME/maestro/bin" >> "$GITHUB_PATH"
@@ -140,11 +153,10 @@ jobs:
           TAG: ha-truck-latest
         run: |
           mv out/HA-Truck-arm64-v8a.apk out/HA-Truck.apk
-          echo "${{ github.run_number }}" > out/version.txt
           NOTES="HA Truck build ${{ github.run_number }}, from Home Assistant for Android $(cat ha-truck/UPSTREAM_VERSION) (${GITHUB_SHA::7}).
 
           Install HA-Truck.apk with KingInstaller + Shizuku, so that Android Auto lists it."
           gh release view "$TAG" >/dev/null 2>&1 || \
             gh release create "$TAG" --title "HA Truck (latest build)" --notes "$NOTES" --target "$GITHUB_SHA" --latest=false
-          gh release upload "$TAG" out/HA-Truck.apk out/version.txt --clobber
+          gh release upload "$TAG" out/HA-Truck.apk --clobber
           gh release edit "$TAG" --notes "$NOTES"

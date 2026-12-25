@@ -16,7 +16,10 @@ on_exit() {
   status=$?
   if [ $status -ne 0 ]; then
     screenshot failure || true
-    adb logcat -d | grep -E "AndroidRuntime|$APP" | tail -80 || true
+    adb shell uiautomator dump /sdcard/window.xml >/dev/null || true
+    adb exec-out cat /sdcard/window.xml | grep -oE '(text|content-desc)="[^"]+"' || true
+    docker logs --tail 60 ha 2>&1 | cut -c1-250 || true
+    adb logcat -d | grep -E "AndroidRuntime|FATAL|FrontendUrlManager|FrontendViewModel" | tail -40 || true
   fi
   exit $status
 }
