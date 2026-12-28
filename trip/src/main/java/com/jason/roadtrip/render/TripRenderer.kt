@@ -680,6 +680,59 @@ class TripRenderer(private val tiles: TileStore) {
         }
     }
 
+    /** Every stop still ahead and the destination, with the arrival at this speed and at the limit side by side. */
+    fun stopList(c: Canvas, box: RectF, e: TripEngine) {
+        val t = e.trip ?: return
+        val all = e.stopTimes()
+        if (all.isEmpty()) return
+        val head = 28 * dp
+        val row = 43 * dp
+        // The destination always stays on the list.
+        val fits = ((box.height() - head) / row).toInt().coerceAtLeast(2)
+        val l = if (all.size <= fits) all else all.take(fits - 1) + all.last()
+        fill(c, RectF(box.left, box.top, box.right, box.top + head + row * l.size), Ink.PANEL)
+        val two = l.any { it.mine != null }
+        val x2 = box.right - 12 * dp
+        val x1 = x2 - 84 * dp
+        text(13f, Ink.DIM, false)
+        c.drawText(if (l.size < all.size) "${all.size - l.size} more not shown" else "Stops ahead", box.left + 12 * dp, box.top + 20 * dp, p)
+        p.textAlign = Paint.Align.RIGHT
+        if (two) c.drawText("Your speed", x1, box.top + 20 * dp, p)
+        c.drawText(if (two) "At limit" else "Arrival", x2, box.top + 20 * dp, p)
+        p.textAlign = Paint.Align.LEFT
+        for ((i, s) in l.withIndex()) {
+            val y = box.top + head + row * i
+            p.color = Ink.LINE
+            c.drawRect(box.left + 12 * dp, y, x2, y + dp, p)
+            val stop = s.stop
+            if (stop != null) stopIcon(c, stop, box.left + 24 * dp, y + row / 2, 22 * dp)
+            else {
+                p.color = Ink.TEXT
+                c.drawCircle(box.left + 24 * dp, y + row / 2, 11 * dp, p)
+                Icons.flag(c, box.left + 24 * dp, y + row / 2, 11 * dp, Ink.BG)
+            }
+            val x = box.left + 44 * dp
+            val room = (if (two) x1 else x2) - 74 * dp - x
+            text(15f, Ink.TEXT, true)
+            c.drawText(wrap(stop?.let { it.name.ifEmpty { it.town.ifEmpty { it.kind } } } ?: t.dest.name, room, 1)[0], x, y + 19 * dp, p)
+            text(12.5f, Ink.DIM, false)
+            val stay = if (stop == null) "" else if (stop.night) " · overnight" else " · ${stop.minutes} min stop"
+            c.drawText(wrap("${Math.round(s.km - e.kmNow)} km$stay", room, 1)[0], x, y + 36 * dp, p)
+            p.textAlign = Paint.Align.RIGHT
+            for ((right, at) in listOf(x1 to s.mine, x2 to s.limit)) {
+                if (at == null) continue
+                val said = e.time(at, t.offsetAt(s.km))
+                val day = said.length > short(said).length
+                text(15f, Ink.TEXT, true)
+                c.drawText(short(said), right, y + (if (day) 19 else 27) * dp, p)
+                if (!day) continue
+                text(12.5f, Ink.DIM, false)
+                c.drawText(said.substringBefore(' '), right, y + 36 * dp, p)
+            }
+            p.textAlign = Paint.Align.LEFT
+        }
+    }
+
     /** The speed, and the limit on a sign beside it. Standing on [bottom], starting at [x]. */
     fun speed(c: Canvas, x: Float, bottom: Float, e: TripEngine) {
         val limit = e.trip?.route?.limitAt(e.kmNow) ?: Double.NaN

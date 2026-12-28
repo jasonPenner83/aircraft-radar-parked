@@ -54,9 +54,9 @@ class CarScreenTest {
         TripEngine.setForTest(t, Settings(tankL = 87.0), fuel, km, true, t.route.pointAt(km), kmh)
     }
 
-    private fun shot(name: String, w: Int = 800, h: Int = 415, details: Boolean = true) {
+    private fun shot(name: String, w: Int = 800, h: Int = 415, details: Boolean = true, stops: Boolean = false) {
         val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        CarLayout(TripRenderer(TileStore(app) {})).also { it.details = details }.draw(Canvas(b), w, h, MapScreen.safeArea(w, h, null, null), TripEngine)
+        CarLayout(TripRenderer(TileStore(app) {})).also { it.details = details; it.stops = stops }.draw(Canvas(b), w, h, MapScreen.safeArea(w, h, null, null), TripEngine)
         val f = File("build/shots/$name.png")
         f.parentFile!!.mkdirs()
         f.outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
@@ -80,6 +80,33 @@ class CarScreenTest {
         assertTrue(TripEngine.arrivals()!!.let { it.mine == it.limit })
         put(1.0, 60.0)
         assertNull(TripEngine.arrivals())
+    }
+
+    @Test fun listsEveryStopWithBothArrivals() {
+        // Late in the evening, so the last ones fall on the next day.
+        val night = now / 86400 * 86400 + 86400 + 1 * 3600
+        TripEngine.wallClock = { night }
+        val t = ownStops(Fake.trip(now)).let { it.copy(vias = it.vias + it.route.pointAt(420.0).let { p -> Via("Motel", p.lat, p.lon, true, 420.0, StopKind.NIGHT) }) }
+        fun go(km: Double, kmh: Double) = TripEngine.setForTest(t, Settings(tankL = 87.0), 70.0, km, true, t.route.pointAt(km), kmh)
+        go(60.0, 118.0); shot("stops", details = false, stops = true); shot("stops-wide", 1280, 720, false, true)
+        val l = TripEngine.stopTimes()
+        assertEquals(TripEngine.plan!!.stops.count { it.km > 60 } + 1, l.size)
+        assertNull(l.last().stop)
+        assertTrue(l.all { it.mine!! <= it.limit })
+        assertTrue(l.zipWithNext().all { (a, b) -> a.limit < b.limit && a.mine!! < b.mine!! })
+        // The same numbers as the arrival card.
+        val a = TripEngine.arrivals()!!
+        assertTrue(l.any { it.mine == a.mine && it.limit == a.limit })
+        // After a night, the morning's start is the same however early the truck got in.
+        val bed = l.indexOfFirst { it.stop?.night == true }
+        val morning = l[bed].stop!!.let { it.eta + it.minutes * 60L }
+        assertEquals(com.jason.roadtrip.core.Pace.seconds(t.route, l[bed].km, l[bed + 1].km, 0.0), (l[bed + 1].limit - morning).toDouble(), 2.0)
+        // In town there's only the plan.
+        go(1.0, 45.0); shot("stops-town", details = false, stops = true)
+        assertTrue(TripEngine.stopTimes().all { it.mine == null })
+        assertEquals(TripEngine.plan!!.arrival, TripEngine.stopTimes().last().limit)
+        put(60.0, 118.0, 87.0); shot("stops-few", details = false, stops = true)
+        TripEngine.wallClock = { System.currentTimeMillis() / 1000 }
     }
 
     @Test fun drawsThePlainMap() {

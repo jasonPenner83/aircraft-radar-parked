@@ -28,7 +28,8 @@ It's a Car App Library app in the navigation category, so unlike the parked apps
   morning's start is worked back from that time with half an hour in hand (10 AM at the latest), and
   the plan shows how much time is to spare. Without a night on the way it shows when to leave.
 - **Truck screen**: laid out like Google Maps, with a full map, the next turn on a green card at the top left, and the time left,
-  arrival, speed and limit along the bottom. The cloud button swaps in the weather timeline and the pace panel.
+  arrival, speed and limit along the bottom. The cloud button swaps in the weather timeline and the pace panel. The Stops button
+  lists every stop with its arrival at the current speed and at the limit.
 - **Pace meter**: speed against the posted limit, and what the extra speed buys over the rest of the
   drive: minutes saved, fuel cost, and whether it forces another fuel stop.
 - **Reminders** for fuel, breaks and bad weather ahead pop up over whatever is on the car screen.

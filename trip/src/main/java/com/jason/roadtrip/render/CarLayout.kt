@@ -16,6 +16,8 @@ class CarLayout(private val ren: TripRenderer) {
     var details = false
     /** The whole route on the plain map, instead of the truck. */
     var overview = false
+    /** The list of stops with their arrival times, beside the turn. */
+    var stops = false
     /** Follow the truck closely, or show everything still ahead. */
     var follow = false
     /** Show the whole route even though a turn is close. */
@@ -94,21 +96,24 @@ class CarLayout(private val ren: TripRenderer) {
         val two = e.arrivals() != null
         val card = RectF(area.left, area.bottom - 74 * d, area.left + (if (two) 398 else 236) * d, area.bottom)
         // Where nothing covers the map.
-        val open = RectF(if (guiding) turn.right else area.left, area.top, area.right, card.top)
+        val list = RectF(maxOf(turn.right + g, area.right - 420 * d), area.top, area.right, card.top - g)
+        val open = if (stops) RectF(area.left, if (guiding) turn.bottom + 32 * d else area.top, list.left, card.top)
+            else RectF(if (guiding) turn.right else area.left, area.top, area.right, card.top)
         val here = e.here
         if (!free) {
             if (e.driving && !overview && here != null) chase(e, here, open, w, h)
             else ren.cam.fit(rest(e, t), RectF(open).apply { inset(30 * d, 26 * d) }, w, h, ren.tileSize())
         }
-        ren.map(c, w, h, RectF(open.left, open.top, open.right, area.bottom))
+        ren.map(c, w, h, RectF(open.left, open.top, area.right, area.bottom))
         ren.thick = if (e.driving && !overview) 1.6f else 1.1f
         ren.route(c, w, h, e)
         ren.thick = 1f
         ren.eta(c, card, e)
         if (e.driving) ren.speed(c, card.right + g, area.bottom, e)
         if (guiding) ren.turnCard(c, turn, e)
+        if (stops) ren.stopList(c, list, e)
         val note = e.busy ?: if (e.wxNow) "Weather right now" else null
-        if (note != null) ren.pill(c, open.left + g, area.top, note)
+        if (note != null) ren.pill(c, open.left + g, if (stops) open.top + g else area.top, note)
     }
 
     /** Keeps the truck in view with most of the room ahead of it, closer in as a turn comes up or in town. */

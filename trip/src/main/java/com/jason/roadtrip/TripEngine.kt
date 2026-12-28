@@ -1017,13 +1017,48 @@ object TripEngine {
         val lim = r.limitAt(kmNow)
         if (!driving || speed.isNaN() || speed < 50 || lim.isNaN() || lim < 80) return null
         val to = dayEnd()
-        val stops = p.stops.filter { it.km > kmNow && it.km < to }.sumOf { it.minutes * 60L }
+        return stopTimes().firstOrNull { it.km == to }?.let { Arrivals(it.mine ?: return null, it.limit, to) }
+    }
+
+    /** One line of the stop list. [stop] is null for the destination. [mine] is null when only the planned time is known. */
+    class StopTime(val stop: Stop?, val km: Double, val mine: Long?, val limit: Long)
+
+    /**
+     * When the truck reaches each planned stop and the destination: at the speed it's doing now, and at the limit.
+     * Off the highway there's only the planned time, which goes in [StopTime.limit].
+     */
+    fun stopTimes(): List<StopTime> {
+        val r = trip?.route ?: return emptyList()
+        val p = plan ?: return emptyList()
+        val ahead: List<Stop?> = p.stops.filter { it.km > kmNow } + null
+        val lim = r.limitAt(kmNow)
+        if (!driving || speed.isNaN() || speed < 50 || lim.isNaN() || lim < 80)
+            return ahead.map { StopTime(it, it?.km ?: r.totalKm, null, it?.eta ?: p.arrival) }
         val over = Math.round(speed - lim).toDouble().coerceAtMost(60.0)
-        val more = pace?.takeIf { !it.whatIf }?.let { it.extraStops * settings.fuelMin * 60L } ?: 0
-        return Arrivals(
-            now() + stops + more + Pace.seconds(r, kmNow, to, over).toLong(),
-            now() + stops + Pace.seconds(r, kmNow, to, 0.0).toLong(), to,
-        )
+        val today = dayEnd()
+        var more = pace?.takeIf { !it.whatIf }?.let { it.extraStops * settings.fuelMin * 60L } ?: 0
+        var at = kmNow
+        var mine = now().toDouble()
+        var limit = mine
+        return ahead.map { s ->
+            val km = s?.km ?: r.totalKm
+            mine += Pace.seconds(r, at, km, over)
+            limit += Pace.seconds(r, at, km, 0.0)
+            at = km
+            // Where an extra fill would be isn't planned, so it counts at the end of the day.
+            if (km >= today) {
+                mine += more
+                more = 0
+            }
+            val line = StopTime(s, km, mine.toLong(), limit.toLong())
+            if (s != null) {
+                // Arriving early for the night doesn't move the morning's start.
+                val leave = (s.eta + s.minutes * 60L).toDouble()
+                mine = if (s.night) maxOf(mine, leave) else mine + s.minutes * 60
+                limit = if (s.night) maxOf(limit, leave) else limit + s.minutes * 60
+            }
+            line
+        }
     }
 
     fun refreshWx() {

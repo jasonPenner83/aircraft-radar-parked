@@ -44,7 +44,7 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
         if (buttons != buttonKey()) invalidate()
     }
 
-    private fun buttonKey() = "${TripEngine.trip != null} ${TripEngine.driving} ${TripEngine.guide} ${TripEngine.held} ${layout.details}"
+    private fun buttonKey() = "${TripEngine.trip != null} ${TripEngine.driving} ${TripEngine.guide} ${TripEngine.held} ${layout.details} ${layout.stops}"
 
     init {
         lifecycle.addObserver(this)
@@ -70,10 +70,17 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
         buttons = buttonKey()
         val strip = ActionStrip.Builder()
         if (has) {
-            strip.addAction(Action.Builder().setIcon(icon(R.drawable.ic_list)).setTitle("Ahead")
-                .setOnClickListener { screenManager.push(AheadScreen(carContext)) }.build())
+            val ahead = Action.Builder().setIcon(icon(R.drawable.ic_list)).setOnClickListener { screenManager.push(AheadScreen(carContext)) }
+            if (layout.details) strip.addAction(ahead.setTitle("Ahead").build())
+            else strip.addAction(Action.Builder().setIcon(icon(R.drawable.ic_flag)).setTitle(if (layout.stops) "Hide" else "Stops").setOnClickListener {
+                layout.stops = !layout.stops
+                redrawSoon()
+                invalidate()
+            }.build())
+            // With the stops showing, this is where to change them.
+            if (layout.stops && !layout.details) strip.addAction(ahead.build())
             val talking = TripEngine.guide == Guide.VOICE && !TripEngine.held
-            if (TripEngine.driving && !layout.details) strip.addAction(Action.Builder().setIcon(icon(if (talking) R.drawable.ic_voice else R.drawable.ic_mute)).setOnClickListener {
+            if (TripEngine.driving && !layout.details && !layout.stops) strip.addAction(Action.Builder().setIcon(icon(if (talking) R.drawable.ic_voice else R.drawable.ic_mute)).setOnClickListener {
                 TripEngine.setGuide(if (talking) Guide.SILENT else Guide.VOICE)
                 toast(if (talking) "Directions are silent" else "Directions are spoken")
             }.build())
