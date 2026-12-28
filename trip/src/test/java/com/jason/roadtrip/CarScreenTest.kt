@@ -191,6 +191,48 @@ class CarScreenTest {
         assertEquals(6, (com.jason.roadtrip.car.ThemeScreen(TestCarContext.createCarContext(app)).onGetTemplate() as ListTemplate).singleList!!.items.size)
     }
 
+    @Test fun theInfoPageSaysWhereTheTruckIs() {
+        val sask = java.time.ZoneId.of("America/Regina")
+        put(60.0, 104.0)
+        fun lines() = Whereabouts.lines(TripEngine).associate { it.name to it.value }
+        Whereabouts.setForTest(null, Double.NaN, Double.NaN)
+        assertTrue(lines().getValue("Province").startsWith("Needs a signal"))
+        shot("info-bare", details = false, side = CarLayout.Side.INFO)
+        Whereabouts.setForTest(com.jason.roadtrip.net.Region(TripEngine.here!!, "Saskatchewan", "Canada", sask, 570.0), 577.4, 4.0, "Trans-Canada Highway · SK 1", 60.0)
+        val l = lines()
+        println("INFO $l")
+        assertEquals("Saskatchewan", l["Province"])
+        assertEquals("104 km/h", l["Speed"])
+        assertEquals("Trans-Canada Highway · SK 1", l["Road"])
+        val made = TripEngine.trip!!.route.turns
+        TripEngine.trip!!.route.turns = listOf(com.jason.roadtrip.core.Turn(59.0, com.jason.roadtrip.core.Move.RIGHT, "x", "Grid 640", "x"))
+        assertEquals("Trans-Canada Highway · SK 1", lines()["Road"])
+        Whereabouts.setForTest(Whereabouts.region, 577.4, 4.0, "Trans-Canada Highway", 58.0)
+        assertEquals("Grid 640", lines()["Road"])
+        TripEngine.trip!!.route.turns = made
+        Whereabouts.setForTest(Whereabouts.region, 577.4, 4.0, "Trans-Canada Highway · SK 1", 60.0)
+        val router = com.jason.roadtrip.net.Router
+        assertEquals("Trans-Canada Highway · SK 1", router.parseRoadName("""[{"edges":[{"edge_info":{"names":["Trans-Canada Highway","SK 1","TCH"]}},{"edge_info":{"names":["Grid 640"]}}]}]"""))
+        assertNull(router.parseRoadName("""[{"edges":[{"edge_info":{"names":[]}}]}]"""))
+        assertNull(router.parseRoadName("""[{"edges":null}]"""))
+        assertEquals("577 m (1,894 ft)", l["Altitude"])
+        assertTrue(l.getValue("Time zone").endsWith("UTC−6"))
+        assertTrue(l.getValue("Position").contains("° N, ") && l.getValue("Position").endsWith("W  ±4 m"))
+        shot("info", details = false, side = CarLayout.Side.INFO)
+        shot("info-card", details = false, side = CarLayout.Side.INFO, safe = android.graphics.Rect(0, 70, 545, 415))
+        // Without a height from GPS there's still the height of the ground.
+        Whereabouts.setForTest(com.jason.roadtrip.net.Region(TripEngine.here!!, "Montana", "United States", java.time.ZoneId.of("America/Denver"), 970.0), Double.NaN, 4.0)
+        assertEquals("970 m (3,182 ft)", lines()["Ground height"])
+        assertEquals("Montana, United States", lines()["State"])
+        TripEngine.setForTest(null, Settings(), 87.0, 0.0, false, LatLon(50.1, -101.2), 0.0)
+        shot("info-empty", details = false, side = CarLayout.Side.INFO)
+        val (zone, high) = com.jason.roadtrip.net.Region.sky("""{"elevation":577.0,"timezone":"America/Regina","current":{}}""")
+        assertEquals(sask, zone); assertEquals(577.0, high, .1)
+        assertEquals("Manitoba" to "Canada", com.jason.roadtrip.net.Region.place("""{"features":[{"properties":{"state":"Manitoba","country":"Canada"}}]}"""))
+        assertNull(com.jason.roadtrip.net.Region.place("""{"features":[]}"""))
+        Whereabouts.setForTest(null, Double.NaN, Double.NaN)
+    }
+
     @Test fun asksForARestInsteadOfPlanningOne() {
         val t = Fake.trip(now)
         fun go(km: Double, auto: Boolean) = TripEngine.setForTest(t, Settings(tankL = 200.0, breakEveryMin = 60, autoBreaks = auto), 200.0, km, true, t.route.pointAt(km), 100.0)
@@ -602,7 +644,7 @@ class CarScreenTest {
     @Test fun templatesAreAcceptedByTheLibrary() {
         put(60.0, 118.0)
         val c = TestCarContext.createCarContext(app)
-        for (make in listOf({ MapScreen(c) }, { AheadScreen(c) }, { FindScreen(c) }, { MenuScreen(c) },
+        for (make in listOf({ MapScreen(c) }, { AheadScreen(c) }, { FindScreen(c) }, { MenuScreen(c) }, { com.jason.roadtrip.car.MoreScreen(c, {}, {}) },
             { SpotScreen(c, StopKind.RESTAURANT) }, { SpotScreen(c, StopKind.NIGHT) })) {
             val s = ScreenController(make()).moveToState(Lifecycle.State.STARTED)
             s.screen.onGetTemplate()

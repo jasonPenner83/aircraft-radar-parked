@@ -66,7 +66,7 @@ object Gmaps {
         on = maps
         prefs?.edit()?.putBoolean("on", maps)?.apply()
         forget()
-        TripEngine.nudge()
+        TripEngine.refresh()
     }
 
     private fun forget() {
@@ -156,7 +156,7 @@ object Gmaps {
         if (got == null || !moving) return
         read = got
         if (live) agree(got)
-        TripEngine.nudge()
+        TripEngine.refresh()
     }
 
     internal fun gone() {
@@ -164,7 +164,7 @@ object Gmaps {
         read = null
         note = null
         apartSince = 0
-        TripEngine.nudge()
+        TripEngine.refresh()
     }
 
     private fun bitmap(d: Drawable?): Bitmap? {

@@ -219,6 +219,17 @@ object Router {
         return e.optJSONObject(0)?.let { LatLon(it.getDouble("correlated_lat"), it.getDouble("correlated_lon")) }
     }
 
+    /** What the road at [p] is called, name first and then its number. [heading] keeps it off the road that crosses overhead. */
+    fun roadName(p: LatLon, heading: Double): String? = parseRoadName(Http.post("$VALHALLA/locate", JSONObject().put("costing", "auto").put("verbose", true)
+        .put("locations", JSONArray().put(JSONObject().put("lat", p.lat).put("lon", p.lon).apply { if (!heading.isNaN()) put("heading", heading.toInt()) })).toString(), "application/json"))
+
+    fun parseRoadName(body: String): String? {
+        val l = JSONArray(body).getJSONObject(0).optJSONArray("edges") ?: return null
+        // The nearest one. Edges come sorted by how well they fit.
+        val n = l.optJSONObject(0)?.optJSONObject("edge_info")?.optJSONArray("names") ?: return null
+        return (0 until n.length()).map { n.getString(it) }.filter { it.isNotBlank() }.distinct().take(2).joinToString(" · ").ifEmpty { null }
+    }
+
     fun parseValhalla(body: String): Route = parseTrip(JSONObject(body).getJSONObject("trip"))
 
     private fun parseTrip(trip: JSONObject): Route {
@@ -549,5 +560,26 @@ object Along {
             }
         }
         return Found(pois.sortedBy { it.km }, towns)
+    }
+}
+
+/** The province or state around [at], its time zone, and how high the ground is there. */
+class Region(val at: LatLon, val name: String, val country: String, val zone: java.time.ZoneId?, val ground: Double) {
+    companion object {
+        /** Keeps what [last] knew when only one of the two services answers. */
+        fun at(p: LatLon, last: Region?): Region? {
+            val place = runCatching { place(Http.get("https://photon.komoot.io/reverse?lat=${f4(p.lat)}&lon=${f4(p.lon)}&radius=40&limit=1&lang=en")) }.getOrNull()
+            val sky = runCatching { sky(Http.get("https://api.open-meteo.com/v1/forecast?latitude=${f4(p.lat)}&longitude=${f4(p.lon)}&current=temperature_2m&timezone=auto")) }.getOrNull()
+            if (place == null) return last?.let { l -> sky?.let { Region(l.at, l.name, l.country, it.first, it.second) } }
+                ?: sky?.let { Region(p, "", "", it.first, it.second) }
+            return Region(p, place.first, place.second, sky?.first ?: last?.zone, sky?.second ?: Double.NaN)
+        }
+
+        internal fun place(body: String): Pair<String, String>? =
+            JSONObject(body).getJSONArray("features").optJSONObject(0)?.getJSONObject("properties")?.let { it.str("state") to it.str("country") }
+
+        internal fun sky(body: String): Pair<java.time.ZoneId?, Double> = JSONObject(body).let { o ->
+            runCatching { java.time.ZoneId.of(o.getString("timezone")) }.getOrNull() to o.optDouble("elevation")
+        }
     }
 }

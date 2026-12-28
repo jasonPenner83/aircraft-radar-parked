@@ -58,9 +58,9 @@ diff -ruN a/main/java/com/jason/roadtrip/MainActivity.kt b/main/java/com/jason/r
 -            button("Directions: ${if (e.held) "paused" else e.guide.label}", false) { guideDialog() },
 +            button(if (Gmaps.on) "Directions: Google Maps" else "Directions: ${if (e.held) "paused" else e.guide.label} (${Ferro.label})", false) { guideDialog() },
              button("Share my ETA", false) { shareEta() },
-         ).pad(0, 8, 0, 14))
-         fuelText()?.let { body.addView(label(it, 13f, Ink.DIM).pad(0, 0, 0, 12)) }
-@@ -814,8 +814,37 @@
+         ).pad(0, 8, 0, 0))
+         body.addView(button("Info: road, position, altitude, time zone", false) { infoDialog() },
+@@ -832,8 +832,37 @@
      }
  
      private fun guideDialog() {
@@ -103,7 +103,7 @@ diff -ruN a/main/java/com/jason/roadtrip/MainActivity.kt b/main/java/com/jason/r
 diff -ruN a/main/java/com/jason/roadtrip/TripEngine.kt b/main/java/com/jason/roadtrip/TripEngine.kt
 --- a/main/java/com/jason/roadtrip/TripEngine.kt
 +++ b/main/java/com/jason/roadtrip/TripEngine.kt
-@@ -182,11 +182,14 @@
+@@ -182,6 +182,8 @@
      fun init(context: Context) {
          if (::app.isInitialized) return
          app = context.applicationContext
@@ -112,13 +112,7 @@ diff -ruN a/main/java/com/jason/roadtrip/TripEngine.kt b/main/java/com/jason/roa
          load()
      }
  
-     fun listen(l: () -> Unit) { listeners += l }
-     fun unlisten(l: () -> Unit) { listeners -= l }
-+    internal fun nudge() = changed()
-     private fun changed() = listeners.toList().forEach { it() }
- 
-     /** Seconds since 1970. Tests swap the clock to run a whole drive at once. */
-@@ -460,7 +463,7 @@
+@@ -462,7 +464,7 @@
          val t = trip ?: return
          val start = if (driving) now() else maxOf(t.departEpoch, now())
          val fuel = if (later()) settings.tankL * startPct / 100 else if (fuelL.isNaN()) settings.tankL else fuelL
@@ -127,7 +121,7 @@ diff -ruN a/main/java/com/jason/roadtrip/TripEngine.kt b/main/java/com/jason/roa
              own(t), t.arriveBy, t.skips)
          lastPlan = now()
      }
-@@ -869,20 +872,22 @@
+@@ -872,20 +874,22 @@
              return
          }
          val r = t.route
@@ -153,7 +147,7 @@ diff -ruN a/main/java/com/jason/roadtrip/TripEngine.kt b/main/java/com/jason/roa
                  lastReroute = now()
                  offSince = 0
                  val km = kmNow
-@@ -922,7 +927,11 @@
+@@ -925,7 +929,11 @@
              }
          }
  
@@ -166,7 +160,7 @@ diff -ruN a/main/java/com/jason/roadtrip/TripEngine.kt b/main/java/com/jason/roa
          // With directions on, see the driver to the door; otherwise the last stretch is theirs.
          val left = r.totalKm - kmNow
          if (s.offKm < 0.5 && (left < .05 || (left < .5 && (!guiding || kmh < 4)))) {
-@@ -967,12 +976,20 @@
+@@ -970,12 +978,20 @@
          }
      }
  
@@ -228,15 +222,15 @@ diff -ruN a/main/java/com/jason/roadtrip/Updater.java b/main/java/com/jason/road
 diff -ruN a/main/java/com/jason/roadtrip/car/ListScreens.kt b/main/java/com/jason/roadtrip/car/ListScreens.kt
 --- a/main/java/com/jason/roadtrip/car/ListScreens.kt
 +++ b/main/java/com/jason/roadtrip/car/ListScreens.kt
-@@ -81,7 +81,7 @@
-             .setOnClickListener { screenManager.push(FindScreen(carContext)) }.build())
-         return ListTemplate.Builder().setTitle("Add a stop").setHeaderAction(Action.BACK)
-             .setActionStrip(ActionStrip.Builder().addAction(Action.Builder().setTitle("Theme")
--                .setOnClickListener { screenManager.push(ThemeScreen(carContext)) }.build()).addAction(voice()).build())
-+                .setOnClickListener { screenManager.push(ThemeScreen(carContext)) }.build()).apply { if (!com.jason.roadtrip.Gmaps.on) addAction(voice()) }.build())
-             .setSingleList(list.build()).build()
-     }
- }
+@@ -102,7 +102,7 @@
+             screenManager.popToRoot()
+         }
+         val talking = TripEngine.guide == Guide.VOICE && !TripEngine.held
+-        row("Spoken directions", if (talking) "On" else "Off", if (talking) R.drawable.ic_voice else R.drawable.ic_mute) {
++        if (!com.jason.roadtrip.Gmaps.on) row("Spoken directions", if (talking) "On" else "Off", if (talking) R.drawable.ic_voice else R.drawable.ic_mute) {
+             TripEngine.setGuide(if (talking) Guide.SILENT else Guide.VOICE)
+             invalidate()
+         }
 diff -ruN a/main/java/com/jason/roadtrip/core/Geo.kt b/main/java/com/jason/roadtrip/core/Geo.kt
 --- a/main/java/com/jason/roadtrip/core/Geo.kt
 +++ b/main/java/com/jason/roadtrip/core/Geo.kt
@@ -253,7 +247,7 @@ diff -ruN a/main/java/com/jason/roadtrip/core/Geo.kt b/main/java/com/jason/roadt
 diff -ruN a/main/java/com/jason/roadtrip/render/CarLayout.kt b/main/java/com/jason/roadtrip/render/CarLayout.kt
 --- a/main/java/com/jason/roadtrip/render/CarLayout.kt
 +++ b/main/java/com/jason/roadtrip/render/CarLayout.kt
-@@ -78,7 +78,7 @@
+@@ -79,7 +79,7 @@
              return
          }
          if (!details) return maps(c, w, h, area, g, d, e, t)
@@ -262,7 +256,7 @@ diff -ruN a/main/java/com/jason/roadtrip/render/CarLayout.kt b/main/java/com/jas
          val close = e.closeUp()
          if (!close) wide = false
          // While giving directions, a moved map finds its own way back.
-@@ -113,12 +113,12 @@
+@@ -114,12 +114,12 @@
          ren.pace(c, pace, e)
          if (!close) ren.timeline(c, timeline, e)
          if (guiding) ren.turn(c, turn, e)
@@ -277,8 +271,8 @@ diff -ruN a/main/java/com/jason/roadtrip/render/CarLayout.kt b/main/java/com/jas
          if (free && e.driving && System.currentTimeMillis() - freeAt > 20_000) free = false
          // As far from the top as from the side. Android Auto's buttons are at the other end of that row.
          // Next to the media card the buttons reach that far, so the turn moves down while they show.
-@@ -161,7 +161,7 @@
-         if (side == Side.WEATHER) ren.weatherList(c, list, e)
+@@ -163,7 +163,7 @@
+         if (side == Side.INFO) ren.info(c, list, e)
          if (!alone) warned?.let { ren.warning(c, area.left, card.top - g, 326 * d, it, e) }
          if (ren.cam.turn != 0f) ren.compass(c, area.right - 20 * d, credit - 36 * d)
 -        val note = e.busy ?: if (e.wxNow) "Weather right now" else null

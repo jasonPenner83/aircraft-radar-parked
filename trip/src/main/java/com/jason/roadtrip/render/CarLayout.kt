@@ -17,9 +17,9 @@ class CarLayout(private val ren: TripRenderer) {
     var details = false
     /** The whole route on the plain map, instead of the truck. */
     var overview = false
-    enum class Side { STOPS, WEATHER }
+    enum class Side { STOPS, WEATHER, INFO }
 
-    /** A list beside the turn: arrival times, or weather, at the stops. */
+    /** A list beside the turn: arrival times or weather at the stops, or where the truck is. */
     var side: Side? = null
     /** The map is still swinging round to the heading, so another frame is wanted. */
     var turning = false; private set
@@ -72,7 +72,8 @@ class CarLayout(private val ren: TripRenderer) {
             }
             ren.map(c, w, h, area)
             c.drawColor((Ink.BG and 0xFFFFFF) or 0x99000000.toInt())
-            if (e.busy != null) ren.message(c, area, e.busy!!, "")
+            if (side == Side.INFO) ren.info(c, area, e)
+            else if (e.busy != null) ren.message(c, area, e.busy!!, "")
             else if (e.error != null) ren.message(c, area, "Couldn't plan that trip", e.error!!)
             else ren.message(c, area, "No trip planned", "Search here, or plan it in Road Trip on your phone")
             return
@@ -159,6 +160,7 @@ class CarLayout(private val ren: TripRenderer) {
         if (guiding) ren.turnCard(c, turn, e)
         if (side == Side.STOPS) ren.stopList(c, list, e)
         if (side == Side.WEATHER) ren.weatherList(c, list, e)
+        if (side == Side.INFO) ren.info(c, list, e)
         if (!alone) warned?.let { ren.warning(c, area.left, card.top - g, 326 * d, it, e) }
         if (ren.cam.turn != 0f) ren.compass(c, area.right - 20 * d, credit - 36 * d)
         val note = e.busy ?: if (e.wxNow) "Weather right now" else null

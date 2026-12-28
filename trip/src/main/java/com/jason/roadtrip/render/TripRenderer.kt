@@ -829,6 +829,29 @@ class TripRenderer(private val tiles: TileStore) {
         }
     }
 
+    /** The numbers on the info page. The rows share the height there is. */
+    fun info(c: Canvas, box: RectF, e: TripEngine) {
+        val l = com.jason.roadtrip.Whereabouts.lines(e)
+        val row = min(38 * dp, box.height() / l.size)
+        fill(c, RectF(box.left, box.top, box.right, box.top + row * l.size), Ink.PANEL)
+        val x1 = box.left + 14 * dp
+        val x2 = box.right - 12 * dp
+        for ((i, s) in l.withIndex()) {
+            val y = box.top + row * i
+            val base = y + row / 2 + 6 * dp
+            p.color = Ink.LINE
+            if (i > 0) c.drawRect(x1, y, x2, y + dp, p)
+            text(14f, Ink.DIM, false)
+            c.drawText(s.name, x1, base, p)
+            val left = x1 + p.measureText(s.name) + 12 * dp
+            p.textAlign = Paint.Align.RIGHT
+            text(17f, Ink.TEXT, true)
+            fitText(s.value, x2 - left)
+            c.drawText(s.value, x2, base, p)
+            p.textAlign = Paint.Align.LEFT
+        }
+    }
+
     /** A warning that's close, standing on [bottom]. */
     fun warning(c: Canvas, left: Float, bottom: Float, width: Float, w: com.jason.roadtrip.Ahead.Warning, e: TripEngine) {
         val b = RectF(left, bottom - 50 * dp, left + width, bottom)

@@ -80,20 +80,45 @@ class MenuScreen(ctx: CarContext) : Screen(ctx) {
         list.addItem(Row.Builder().setTitle("New destination").setImage(icon(R.drawable.ic_search), Row.IMAGE_TYPE_ICON).setBrowsable(true)
             .setOnClickListener { screenManager.push(FindScreen(carContext)) }.build())
         return ListTemplate.Builder().setTitle("Add a stop").setHeaderAction(Action.BACK)
-            .setActionStrip(ActionStrip.Builder().addAction(Action.Builder().setTitle("Theme")
-                .setOnClickListener { screenManager.push(ThemeScreen(carContext)) }.build()).addAction(voice()).build())
             .setSingleList(list.build()).build()
     }
 }
 
-/** Turns the spoken directions on and off. */
-private fun Screen.voice(): Action {
-    val talking = TripEngine.guide == Guide.VOICE && !TripEngine.held
-    return Action.Builder().setIcon(icon(if (talking) R.drawable.ic_voice else R.drawable.ic_mute)).setOnClickListener {
-        TripEngine.setGuide(if (talking) Guide.SILENT else Guide.VOICE)
-        CarToast.makeText(carContext, if (talking) "Directions are silent" else "Directions are spoken", CarToast.LENGTH_SHORT).show()
-        screenManager.popToRoot()
-    }.build()
+/** Everything that doesn't need a button on the map. Six rows is all Android Auto allows on the road. */
+class MoreScreen(ctx: CarContext, private val info: () -> Unit, private val whole: () -> Unit) : Screen(ctx) {
+    override fun onGetTemplate(): Template {
+        val list = ItemList.Builder()
+        fun row(title: String, text: String, image: Int, opens: Boolean = false, tap: () -> Unit) {
+            list.addItem(Row.Builder().setTitle(title).addText(text).setImage(icon(image), Row.IMAGE_TYPE_ICON).setBrowsable(opens).setOnClickListener(tap).build())
+        }
+        val trip = TripEngine.trip != null
+        if (trip) row("Add a stop", "Food, fuel, sleep, a place by name or a new destination", R.drawable.ic_search, true) { screenManager.push(MenuScreen(carContext)) }
+        row("Info", "Road, position, altitude, province and time zone", R.drawable.ic_info) {
+            info()
+            screenManager.popToRoot()
+        }
+        if (trip) row("Whole route", "The compass button goes back to the truck", R.drawable.ic_route) {
+            whole()
+            screenManager.popToRoot()
+        }
+        val talking = TripEngine.guide == Guide.VOICE && !TripEngine.held
+        row("Spoken directions", if (talking) "On" else "Off", if (talking) R.drawable.ic_voice else R.drawable.ic_mute) {
+            TripEngine.setGuide(if (talking) Guide.SILENT else Guide.VOICE)
+            invalidate()
+        }
+        row("Theme", TripEngine.theme.label, R.drawable.ic_auto, true) { screenManager.push(ThemeScreen(carContext)) }
+        val plain = TripEngine.theme == Theme.STANDARD
+        val (look, image) = when (TripEngine.look) {
+            TripEngine.Look.AUTO -> "Light by day, dark by night" to R.drawable.ic_auto
+            TripEngine.Look.LIGHT -> "Always light" to R.drawable.ic_light
+            TripEngine.Look.DARK -> "Always dark" to R.drawable.ic_dark
+        }
+        row("Light or dark", if (plain) look else "${TripEngine.theme.label} is always dark", if (plain) image else R.drawable.ic_dark) {
+            if (plain) TripEngine.nextLook()
+            invalidate()
+        }
+        return ListTemplate.Builder().setTitle("Menu").setHeaderAction(Action.BACK).setSingleList(list.build()).build()
+    }
 }
 
 /** Looks for this screen. Tapping one puts it on and goes back to the map. */

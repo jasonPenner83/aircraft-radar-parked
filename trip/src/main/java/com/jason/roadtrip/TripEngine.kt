@@ -98,7 +98,7 @@ class Alert(
  */
 @SuppressLint("StaticFieldLeak") // holds the application context only
 object TripEngine {
-    private val main = Handler(Looper.getMainLooper())
+    internal val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
     /** New routes on their own thread: one can't wait behind a slow weather or station lookup. */
     private val roads = Executors.newSingleThreadExecutor()
@@ -187,6 +187,8 @@ object TripEngine {
 
     fun listen(l: () -> Unit) { listeners += l }
     fun unlisten(l: () -> Unit) { listeners -= l }
+    /** Redraws whatever is showing. */
+    internal fun refresh() = changed()
     private fun changed() = listeners.toList().forEach { it() }
 
     /** Seconds since 1970. Tests swap the clock to run a whole drive at once. */
@@ -853,6 +855,7 @@ object TripEngine {
         lastFix = loc
         val p = LatLon(loc.latitude, loc.longitude)
         here = p
+        Whereabouts.fix(app, loc)
         val dt = if (prev == null) 0.0 else ((loc.elapsedRealtimeNanos - prev.elapsedRealtimeNanos) / 1e9)
         val kmh = if (loc.hasSpeed()) loc.speed * 3.6 else Double.NaN
         if (!kmh.isNaN()) {

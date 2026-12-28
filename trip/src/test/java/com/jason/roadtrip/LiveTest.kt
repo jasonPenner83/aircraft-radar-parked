@@ -143,6 +143,10 @@ class LiveTest {
             assertTrue(back.totalSec < w.route.totalSec + 120 && Math.abs(back.totalKm - w.route.totalKm) < w.route.totalKm * .03)
             assertTrue((all - w).none { Ways.same(back, it.route) })
         } }
+        for (p in listOf(LatLon(49.9, -101.3), LatLon(50.4, -102.6), LatLon(51.2, -110.4), LatLon(48.5, -106.5)))
+            com.jason.roadtrip.net.Region.at(p, null).let { println("LIVE region $p ${it?.name} ${it?.country} ${it?.zone} ${it?.ground}") }
+        for (p in listOf(LatLon(49.9728, -98.29), LatLon(50.4452, -104.6189), LatLon(49.8951, -97.1384)))
+            println("LIVE road name $p ${runCatching { Router.roadName(p, Double.NaN) }} ${runCatching { Router.roadName(p, 270.0) }}")
         for (town in listOf(true, false)) println("LIVE at ${Search.at(LatLon(51.2, -102.4), town)}")
         // A finger's width off the Yellowhead, seen from far out.
         val off = LatLon(51.12, -101.9)

@@ -22,8 +22,8 @@ import androidx.lifecycle.LifecycleOwner
 import com.jason.roadtrip.DriveService
 import com.jason.roadtrip.R
 import com.jason.roadtrip.TripEngine
+import com.jason.roadtrip.Whereabouts
 import com.jason.roadtrip.render.CarLayout
-import com.jason.roadtrip.render.Theme
 import com.jason.roadtrip.render.TileStore
 import com.jason.roadtrip.render.TripRenderer
 
@@ -73,35 +73,36 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
         val has = TripEngine.trip != null
         buttons = buttonKey()
         val strip = ActionStrip.Builder()
-        if (has) {
+        val info = layout.side == CarLayout.Side.INFO
+        if (info) strip.addAction(side(CarLayout.Side.INFO, R.drawable.ic_info, null))
+        else if (has) {
             val ahead = button().setIcon(icon(R.drawable.ic_list)).setOnClickListener { screenManager.push(AheadScreen(carContext)) }
-            if (layout.details) strip.addAction(ahead.setTitle("Ahead").build())
-            else {
+            if (layout.details) {
+                strip.addAction(ahead.setTitle("Ahead").build())
+                strip.addAction(button().setIcon(icon(R.drawable.ic_fuel)).setOnClickListener {
+                    TripEngine.filledUp()
+                    toast("Tank set to full")
+                }.build())
+                strip.addAction(details(R.drawable.ic_nav))
+            } else {
                 strip.addAction(side(CarLayout.Side.STOPS, R.drawable.ic_flag, if (layout.side == null) "Stops" else null))
                 // With the stops showing, this is where to change them.
                 if (layout.side == CarLayout.Side.STOPS) strip.addAction(ahead.build())
                 if (layout.side == CarLayout.Side.WEATHER) strip.addAction(details(R.drawable.ic_pace))
+                if (TripEngine.driving && layout.side == null) strip.addAction(button().setIcon(icon(R.drawable.ic_cup)).setOnClickListener {
+                    toast(TripEngine.restSoon())
+                }.build())
+                // The stops have their own button here: what the arrival bar counts down to.
+                if (layout.side == CarLayout.Side.STOPS && TripEngine.driving) strip.addAction(button()
+                    .setIcon(icon(if (TripEngine.barNext) R.drawable.ic_pin else R.drawable.ic_bed)).setOnClickListener { swapBar() }.build())
+                else strip.addAction(side(CarLayout.Side.WEATHER, R.drawable.ic_cloud, null))
             }
-            if (TripEngine.driving && !layout.details && layout.side == null) strip.addAction(button().setIcon(icon(R.drawable.ic_cup)).setOnClickListener {
-                toast(TripEngine.restSoon())
-            }.build())
-            if (layout.details) strip.addAction(button().setIcon(icon(R.drawable.ic_fuel)).setOnClickListener {
-                TripEngine.filledUp()
-                toast("Tank set to full")
-            }.build())
-            if (layout.details) strip.addAction(details(R.drawable.ic_nav))
-            // The stops have their own button here: what the arrival bar counts down to.
-            else if (layout.side == CarLayout.Side.STOPS && TripEngine.driving) strip.addAction(button()
-                .setIcon(icon(if (TripEngine.barNext) R.drawable.ic_pin else R.drawable.ic_bed)).setOnClickListener { swapBar() }.build())
-            else strip.addAction(side(CarLayout.Side.WEATHER, R.drawable.ic_cloud, null))
-        }
-        // Four buttons at most. Before leaving, the weather view can switch between now and on arrival.
-        if (has && layout.details && !TripEngine.driving) strip.addAction(button().setIcon(icon(R.drawable.ic_cloud))
+        } else strip.addAction(button().setIcon(icon(R.drawable.ic_search)).setOnClickListener { screenManager.push(FindScreen(carContext)) }.build())
+        // Four buttons at most, so everything else is behind this one. Before leaving, the weather view can switch between now and on arrival.
+        if (has && layout.details && !info && !TripEngine.driving) strip.addAction(button().setIcon(icon(R.drawable.ic_cloud))
             .setOnClickListener { toggleWeather(carContext) }.build())
-        else if (has && TripEngine.driving && layout.side == CarLayout.Side.STOPS) strip.addAction(wholeRoute())
-        else if (has && !layout.details && layout.side == CarLayout.Side.WEATHER) strip.addAction(colours())
-        else strip.addAction(button().setIcon(icon(R.drawable.ic_search))
-            .setOnClickListener { screenManager.push(if (TripEngine.trip != null) MenuScreen(carContext) else FindScreen(carContext)) }.build())
+        else strip.addAction(button().setIcon(icon(R.drawable.ic_menu))
+            .setOnClickListener { screenManager.push(MoreScreen(carContext, ::showInfo, ::wholeRoute)) }.build())
 
         val map = ActionStrip.Builder()
             .addAction(button().setIcon(icon(R.drawable.ic_plus)).setOnClickListener { zoom(1.0) }.build())
@@ -160,33 +161,23 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
         }.onFailure { TripEngine.onAlert?.invoke(a) }
     }
 
-    /** Auto, light, dark, and round again. The picture is the one in use. */
-    private fun colours() = button().setIcon(icon(when (TripEngine.look) {
-        TripEngine.Look.AUTO -> R.drawable.ic_auto
-        TripEngine.Look.LIGHT -> R.drawable.ic_light
-        TripEngine.Look.DARK -> R.drawable.ic_dark
-    })).setOnClickListener {
-        if (TripEngine.theme != Theme.STANDARD) {
-            toast("${TripEngine.theme.label} is always dark")
-            return@setOnClickListener
-        }
-        TripEngine.nextLook()
-        toast(when (TripEngine.look) {
-            TripEngine.Look.AUTO -> "Light by day, dark by night"
-            TripEngine.Look.LIGHT -> "Always light"
-            TripEngine.Look.DARK -> "Always dark"
-        })
-    }.build()
-
     /** The whole route with every stop on it. */
-    private fun wholeRoute() = button().setIcon(icon(R.drawable.ic_route)).setOnClickListener {
+    private fun wholeRoute() {
         layout.overview = true
+        layout.details = false
         layout.side = null
         layout.free = false
-        toast("Whole route")
         redrawSoon()
         invalidate()
-    }.build()
+    }
+
+    /** Position, speed, height, province and time zone. */
+    private fun showInfo() {
+        layout.details = false
+        layout.side = CarLayout.Side.INFO
+        redrawSoon()
+        invalidate()
+    }
 
     /** In the detailed view: from a moved map back to the route, and after that, closer or wider. */
     private fun swapView() = button().setIcon(icon(R.drawable.ic_route)).setOnClickListener {
@@ -257,6 +248,7 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
         if (!s.isValid || b.width <= 0 || b.height <= 0) return
         val c = runCatching { s.lockHardwareCanvas() }.getOrNull() ?: return
         try {
+            if (layout.side == CarLayout.Side.INFO) Whereabouts.look(TripEngine)
             layout.theme = TripEngine.theme
             layout.light = TripEngine.look == TripEngine.Look.LIGHT || (TripEngine.look == TripEngine.Look.AUTO && !carContext.isDarkMode)
             layout.buttonsUp = (visible?.top ?: 0) > b.height * .08

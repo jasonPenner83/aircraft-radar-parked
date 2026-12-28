@@ -375,7 +375,9 @@ class MainActivity : Activity() {
         body.addView(row(
             button("Directions: ${if (e.held) "paused" else e.guide.label}", false) { guideDialog() },
             button("Share my ETA", false) { shareEta() },
-        ).pad(0, 8, 0, 14))
+        ).pad(0, 8, 0, 0))
+        body.addView(button("Info: road, position, altitude, time zone", false) { infoDialog() },
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8); bottomMargin = dp(14) })
         fuelText()?.let { body.addView(label(it, 13f, Ink.DIM).pad(0, 0, 0, 12)) }
         Ahead.spareText(p)?.let { spare ->
             val leave = p.leaveBy?.takeIf { !e.driving && it > e.now() }
@@ -394,6 +396,20 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
         body.addView(label("Weather: Open-Meteo.com. Road reports: Manitoba 511, Saskatchewan Highway Hotline, Alberta 511, Ontario 511, through Esri Canada. Map, stations and speed limits: © OpenStreetMap contributors. Routes: Valhalla and OSRM by FOSSGIS. " +
             "Stations and limits can be out of date; signs win.", 12f, Ink.DIM).pad(0, 14, 0, 0))
+    }
+
+    /** The same numbers as the truck's info page, kept up to date while it's open. */
+    private fun infoDialog() {
+        val text = label("", 16f, Ink.TEXT)
+        text.pad(24, 14, 24, 4)
+        val fill = {
+            Whereabouts.look(TripEngine)
+            text.text = Whereabouts.lines(TripEngine).joinToString("\n\n") { "${it.name}\n${it.value}" }
+        }
+        fill()
+        TripEngine.listen(fill)
+        AlertDialog.Builder(this).setTitle("Info").setView(ScrollView(this).apply { addView(text) }).setPositiveButton("Close", null)
+            .setOnDismissListener { TripEngine.unlisten(fill) }.show()
     }
 
     /** What the provinces report about the roads, in a line or two. */
@@ -427,6 +443,8 @@ class MainActivity : Activity() {
         }
         if (TripEngine.saved.isNotEmpty()) body.addView(label("Saved trips", 16f, Ink.TEXT, true).pad(0, 0, 0, 8))
         for (s in TripEngine.saved) body.addView(savedRow(s))
+        body.addView(button("Info: road, position, altitude, time zone", false) { infoDialog() },
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(12) })
         val b = button("Check for an app update", false) { update() }
         body.addView(b, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(12) })
     }
