@@ -132,7 +132,8 @@ class DriveService : Service() {
                 .setContentIntent(open)
                 .setImportance(NotificationManagerCompat.IMPORTANCE_HIGH)
                 .setChannelId(ALERTS)
-                .build()
+            fun answer(action: String) = PendingIntent.getBroadcast(c, 0, Intent(c, RestReceiver::class.java).setAction(action), PendingIntent.FLAG_IMMUTABLE)
+            if (a.ask) car.addAction(R.drawable.ic_cup, "Rest soon", answer(RestReceiver.SOON)).addAction(R.drawable.ic_nav, "I'm good", answer(RestReceiver.GOOD))
             val n = NotificationCompat.Builder(c, ALERTS)
                 .setSmallIcon(a.icon)
                 .setContentTitle(a.title)
@@ -141,7 +142,8 @@ class DriveService : Service() {
                 .setContentIntent(PendingIntent.getActivity(c, 0, Intent(c, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
                 .setAutoCancel(true)
                 .setTimeoutAfter(20 * 60_000L)
-                .extend(car)
+                .apply { if (a.ask) addAction(R.drawable.ic_cup, "Rest soon", answer(RestReceiver.SOON)).addAction(R.drawable.ic_nav, "I'm good", answer(RestReceiver.GOOD)) }
+                .extend(car.build())
             if (NotificationManagerCompat.from(c).areNotificationsEnabled()) {
                 @Suppress("MissingPermission")
                 NotificationManagerCompat.from(c).notify(100 + a.id, n.build())

@@ -28,6 +28,8 @@ class CarLayout(private val ren: TripRenderer) {
     /** Light colours, for daytime. */
     var light = false
     var theme = Theme.STANDARD
+    /** Where the arrival bar was last drawn, for taps on it. */
+    var bar: RectF? = null; private set
     /** Follow the truck closely, or show everything still ahead. */
     var follow = false
     /** Show the whole route even though a turn is close. */
@@ -58,6 +60,7 @@ class CarLayout(private val ren: TripRenderer) {
         ren.dp = d
         turning = false
         if (details || e.trip == null) ren.cam.turn = 0f
+        bar = null
         val g = 8 * d
         val area = RectF(safe.left + g, safe.top + g, minOf(safe.right.toFloat(), w - 18 * d) - g, safe.bottom - g)
         val t = e.trip
@@ -124,7 +127,7 @@ class CarLayout(private val ren: TripRenderer) {
         val turn = RectF(area.left, top, minOf(area.left + 326 * d, area.right), top + 100 * d)
         // The speed keeps its place, and the arrival takes what's left.
         val room = (area.width() - if (e.driving) 136 * d + g else 0f) / d
-        val two = e.arrivals() != null && room >= 330
+        val two = e.barTimes() != null && room >= 330
         val card = RectF(area.left, area.bottom - 74 * d, area.left + (if (two) minOf(398f, room) else minOf(236f, room)) * d, area.bottom)
         // Where nothing covers the map.
         val under = if (guiding) turn.bottom + 38 * d else area.top
@@ -151,6 +154,7 @@ class CarLayout(private val ren: TripRenderer) {
         ren.route(c, w, h, e)
         ren.thick = 1f
         if (!alone) ren.eta(c, card, e)
+        bar = if (alone) null else card
         if (e.driving && !alone) ren.speed(c, card.right + g, area.bottom, e)
         if (guiding) ren.turnCard(c, turn, e)
         if (side == Side.STOPS) ren.stopList(c, list, e)

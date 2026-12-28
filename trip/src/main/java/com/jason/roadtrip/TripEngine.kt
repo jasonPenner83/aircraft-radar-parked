@@ -85,7 +85,11 @@ class Trip(
 }
 
 /** A reminder to put in front of the driver. */
-class Alert(val id: Int, val title: String, val text: String, val icon: Int, val nav: LatLon?)
+class Alert(
+    val id: Int, val title: String, val text: String, val icon: Int, val nav: LatLon?,
+    /** Asks whether it's time for a rest, with two answers. */
+    val ask: Boolean = false,
+)
 
 /**
  * Holds the trip, follows the truck along it, and works out what's ahead. Shared by the phone
@@ -105,7 +109,7 @@ object TripEngine {
     private lateinit var app: Context
     @Volatile private var job = 0
 
-    var settings = Settings(); private set
+    var settings = Settings(autoBreaks = false); private set
     /** The driver's own key for Saskatchewan's road reports. Kept on the phone only. */
     var saskKey = ""; private set
     fun setSaskKey(k: String) {
@@ -159,6 +163,8 @@ object TripEngine {
     var wxNow = false; private set
 
     var onAlert: ((Alert) -> Unit)? = null
+    /** Asks on the car screen while the map is showing. Otherwise the question goes out like any other reminder. */
+    var onAsk: ((Alert) -> Unit)? = null
 
     private var lastFix: Location? = null
     private var stoppedSec = 0.0
@@ -469,6 +475,33 @@ object TripEngine {
     }
 
     // ---- choices ----
+
+    private fun spoken(sec: Double): String {
+        val m = Math.round(sec / 60).toInt()
+        val h = m / 60
+        val hours = if (h == 1) "1 hour" else "$h hours"
+        return if (h == 0) "$m minutes" else if (m % 60 < 5) hours else "$hours and ${m % 60} minutes"
+    }
+
+    /** Where to rest next: a real place a few minutes up the road at least, or else a town. */
+    fun restSpot(): Place? {
+        val t = trip ?: return null
+        val from = kmNow + 4
+        t.pois.filter { it.km > from && it.km < kmNow + 60 && it.km < t.route.totalKm - 1 }.minByOrNull { it.km + it.offKm * 6 }
+            ?.let { return Place(it.name, Planner.townNear(t.towns, it.km), it.lat, it.lon) }
+        return t.towns.filter { it.km > from && it.km < kmNow + 90 && it.offKm < 4 && it.rank <= 2 }.minByOrNull { it.km + it.offKm * 6 }
+            ?.let { x -> t.route.pointAt(x.km).let { Place(x.name, "", it.lat, it.lon) } }
+    }
+
+    /** Adds a rest at the next good place. Returns what to tell the driver. */
+    fun restSoon(): String {
+        val t = trip ?: return "No trip planned"
+        val p = restSpot() ?: return "No place to stop is mapped in the next hour"
+        val away = (t.route.snap(LatLon(p.lat, p.lon), kmNow, kmNow + 100).km - kmNow).toInt()
+        lastBreakAlert = sinceBreakSec
+        addStop(p, StopKind.BREAK)
+        return "Rest at ${p.name}${if (p.detail.isEmpty() || p.detail == p.name) "" else ", ${p.detail}"}, in $away km"
+    }
 
     /** Leaves a planned stop out. A break just goes; fuel moves to another station if it's still needed. */
     fun skip(s: Stop) {
@@ -954,6 +987,15 @@ object TripEngine {
     /** AUTO goes along with Android Auto, which goes by day and night. */
     var look = Look.AUTO; private set
 
+    /** The arrival bar shows the next stop instead of where the day ends. */
+    var barNext = false; private set
+
+    fun swapBar() {
+        barNext = !barNext
+        save()
+        changed()
+    }
+
     var theme = com.jason.roadtrip.render.Theme.STANDARD; private set
 
     fun wear(t: com.jason.roadtrip.render.Theme) {
@@ -1067,6 +1109,13 @@ object TripEngine {
         return stopTimes().firstOrNull { it.km == to }?.let { Arrivals(it.mine ?: return null, it.limit, to) }
     }
 
+    /** Both arrivals for whatever the arrival bar is showing. */
+    fun barTimes(): Arrivals? {
+        if (!barNext) return arrivals()
+        val n = stopTimes().firstOrNull() ?: return null
+        return Arrivals(n.mine ?: return null, n.limit, n.km)
+    }
+
     /** One line of the stop list. [stop] is null for the destination. [mine] is null when only the planned time is known. */
     class StopTime(val stop: Stop?, val km: Double, val mine: Long?, val limit: Long)
 
@@ -1139,9 +1188,16 @@ object TripEngine {
         }
         val due = settings.breakEveryMin * 60.0
         val pushing = t.skips.any { it.rest && it.km - kmNow in 0.0..Planner.SKIP_KM }
-        if (!pushing && sinceBreakSec > due && sinceBreakSec - lastBreakAlert > 1800) {
+        // No need to ask when a stop is coming up anyway.
+        val soon = !settings.autoBreaks && next != null && next.km - kmNow < 40
+        if (!pushing && !soon && sinceBreakSec > due && sinceBreakSec - lastBreakAlert > 1800) {
             lastBreakAlert = sinceBreakSec
-            onAlert?.invoke(Alert(2, "Time for a break", "${hm(sinceBreakSec)} since the last one you took or skipped.", R.drawable.ic_cup, null))
+            if (settings.autoBreaks) onAlert?.invoke(Alert(2, "Time for a break", "${hm(sinceBreakSec)} since the last one you took or skipped.", R.drawable.ic_cup, null))
+            else {
+                val a = Alert(2, "How are you doing?", "${hm(sinceBreakSec)} since your last break. Want a rest soon?", R.drawable.ic_cup, null, ask = true)
+                (onAsk ?: onAlert)?.invoke(a)
+                if (guide == Guide.VOICE && !held) onSay?.invoke("How are you doing? You've been driving for ${spoken(sinceBreakSec)}.")
+            }
         }
         for (r in t.report?.roads ?: emptyList()) {
             val away = r.from - kmNow
@@ -1172,14 +1228,14 @@ object TripEngine {
             .putString("live", JSONObject().put("driving", driving).put("km", kmNow)
                 .put("fuel", if (fuelL.isNaN()) -1.0 else fuelL).put("since", sinceBreakSec).put("at", now())
                 .put("gained", gainedSec).put("burned", burnedL)
-                .put("guide", guide.name).put("trackUp", trackUp).put("look", look.name).put("theme", theme.name).put("start", startPct).put("truckAt", truckAt).put("setAt", fuelSetAt).put("begun", begun).toString())
+                .put("guide", guide.name).put("trackUp", trackUp).put("look", look.name).put("theme", theme.name).put("barNext", barNext).put("start", startPct).put("truckAt", truckAt).put("setAt", fuelSetAt).put("begun", begun).toString())
             .apply()
         if (light) return
         keep()
         prefs.edit()
             .putString("settings", JSONObject().put("v", 2).put("tank", settings.tankL).put("per100", settings.per100)
                 .put("reserve", settings.reservePct).put("price", settings.price)
-                .put("every", settings.breakEveryMin).put("break", settings.breakMin).put("fuelMin", settings.fuelMin)
+                .put("auto", settings.autoBreaks).put("every", settings.breakEveryMin).put("break", settings.breakMin).put("fuelMin", settings.fuelMin)
                 .put("fast", settings.fastMin).put("meal", settings.mealMin).toString())
             .putString("sask", saskKey)
             .putString("saved", JSONArray(saved.map { it.json() }).toString())
@@ -1210,7 +1266,7 @@ object TripEngine {
                 grown = tank / 87
             }
             settings = Settings(tank, s.getDouble("per100"), s.getDouble("reserve"), s.getDouble("price"),
-                s.getInt("every"), s.getInt("break"), s.getInt("fuelMin"), s.optInt("fast", 20), s.optInt("meal", 60))
+                s.getInt("every"), s.getInt("break"), s.getInt("fuelMin"), s.optInt("fast", 20), s.optInt("meal", 60), s.optBoolean("auto", false))
         }
         runCatching {
             val s = prefs.getString("saved", null)
@@ -1225,6 +1281,7 @@ object TripEngine {
             l.getDouble("fuel").let { if (it >= 0) fuelL = it * grown }
             startPct = l.optDouble("start", 100.0)
             guide = Guide.entries.firstOrNull { it.name == l.optString("guide") } ?: Guide.VOICE
+            barNext = l.optBoolean("barNext")
             theme = com.jason.roadtrip.render.Theme.entries.firstOrNull { it.name == l.optString("theme") } ?: com.jason.roadtrip.render.Theme.STANDARD
             look = Look.entries.firstOrNull { it.name == l.optString("look") } ?: Look.AUTO
             trackUp = l.optBoolean("trackUp", true)

@@ -700,12 +700,13 @@ class TripRenderer(private val tiles: TileStore) {
         val t = e.trip ?: return
         val pl = e.plan ?: return
         fill(c, box, Ink.PANEL)
-        val bed = pl.stops.firstOrNull { it.night && it.km > e.kmNow }
+        val next = if (e.barNext) pl.stops.firstOrNull { it.km > e.kmNow } else null
+        val bed = next ?: pl.stops.firstOrNull { it.night && it.km > e.kmNow }
         val km = bed?.km ?: t.route.totalKm
         val at = bed?.eta ?: pl.arrival
         val off = t.offsetAt(km)
         val x = box.left + 14 * dp
-        val a = if (box.width() >= 330 * dp) e.arrivals() else null
+        val a = if (box.width() >= 330 * dp) e.barTimes() else null
         val x2 = box.right - 152 * dp
         val room = (if (a != null) x2 - 20 * dp else box.right - 8 * dp) - x
         text(25f, if (pl.spare.let { it != null && it < 0 }) Ink.RED else Ink.GREEN, true)
@@ -715,7 +716,7 @@ class TripRenderer(private val tiles: TileStore) {
         fitText("${(km - e.kmNow).toInt()} km · ${e.time(at, off)}", room)
         c.drawText("${(km - e.kmNow).toInt()} km · ${e.time(at, off)}", x, box.top + 50 * dp, p)
         text(12.5f, Ink.DIM, false)
-        c.drawText(wrap("to ${bed?.name ?: t.dest.name}", room, 1)[0], x, box.top + 66 * dp, p)
+        c.drawText(wrap("${if (next != null) "next: " else "to "}${bed?.name ?: t.dest.name}", room, 1)[0], x, box.top + 66 * dp, p)
         if (a == null) return
         p.color = Ink.LINE
         c.drawRect(x2 - 14 * dp, box.top + 12 * dp, x2 - 13 * dp, box.bottom - 12 * dp, p)

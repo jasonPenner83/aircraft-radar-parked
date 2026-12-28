@@ -898,7 +898,12 @@ class MainActivity : Activity() {
         val per = field("Highway fuel use at 100 km/h (L/100 km)", n(s.per100))
         val res = field("Refuel before the tank drops below (%)", n(s.reservePct))
         val price = field("Fuel price ($ per L)", n(s.price))
-        val every = field("Take a break every (minutes of driving)", "${s.breakEveryMin}")
+        val every = field("Break every (minutes of driving)", "${s.breakEveryMin}")
+        val auto = android.widget.CheckBox(this).apply {
+            text = "Put breaks in the plan. Otherwise I'll ask how you're doing."
+            isChecked = s.autoBreaks
+            box.addView(this)
+        }
         val len = field("Break length (minutes)", "${s.breakMin}")
         val fill = field("Fuel stop length (minutes)", "${s.fuelMin}")
         val fast = field("Fast food stop length (minutes)", "${s.fastMin}")
@@ -914,7 +919,7 @@ class MainActivity : Activity() {
                     tank.d(s.tankL, 20.0, 400.0), per.d(s.per100, 4.0, 60.0), res.d(s.reservePct, 0.0, 60.0), price.d(s.price, 0.1, 10.0),
                     every.d(s.breakEveryMin.toDouble(), 20.0, 600.0).toInt(), len.d(s.breakMin.toDouble(), 0.0, 180.0).toInt(),
                     fill.d(s.fuelMin.toDouble(), 0.0, 60.0).toInt(),
-                    fast.d(s.fastMin.toDouble(), 0.0, 180.0).toInt(), meal.d(s.mealMin.toDouble(), 0.0, 300.0).toInt(),
+                    fast.d(s.fastMin.toDouble(), 0.0, 180.0).toInt(), meal.d(s.mealMin.toDouble(), 0.0, 300.0).toInt(), auto.isChecked,
                 ))
             }.show()
     }
@@ -938,7 +943,7 @@ class MainActivity : Activity() {
                 main.post { toast("Installing version 1.${r.versionCode}") }
                 Updater.downloadAndInstall(this, r) { }
             } catch (e: Exception) {
-                main.post { toast("Update failed: ${e.message}") }
+                main.post { toast("Update failed: ${e.message}" + if (e is java.io.IOException) ". If the signal is good, try with the VPN off." else "") }
             }
         }
     }

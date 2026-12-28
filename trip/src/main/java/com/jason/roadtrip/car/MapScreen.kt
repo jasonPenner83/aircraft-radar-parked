@@ -11,14 +11,15 @@ import androidx.car.app.SurfaceCallback
 import androidx.car.app.SurfaceContainer
 import androidx.car.app.model.Action
 import androidx.car.app.model.ActionStrip
+import androidx.car.app.model.Alert
 import androidx.car.app.model.CarIcon
+import androidx.car.app.model.CarText
 import androidx.car.app.model.Template
 import androidx.car.app.navigation.model.NavigationTemplate
 import androidx.core.graphics.drawable.IconCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import com.jason.roadtrip.DriveService
-import com.jason.roadtrip.Guide
 import com.jason.roadtrip.R
 import com.jason.roadtrip.TripEngine
 import com.jason.roadtrip.render.CarLayout
@@ -45,7 +46,7 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
         if (buttons != buttonKey()) invalidate()
     }
 
-    private fun buttonKey() = "${TripEngine.trip != null} ${TripEngine.driving} ${TripEngine.guide} ${TripEngine.held} ${layout.details} ${layout.side} ${TripEngine.trackUp} ${TripEngine.look}"
+    private fun buttonKey() = "${TripEngine.trip != null} ${TripEngine.driving} ${TripEngine.guide} ${TripEngine.held} ${layout.details} ${layout.side} ${TripEngine.trackUp} ${TripEngine.look} ${TripEngine.barNext}"
 
     init {
         lifecycle.addObserver(this)
@@ -55,6 +56,7 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
     override fun onStart(owner: LifecycleOwner) {
         TripEngine.listen(changed)
         TripEngine.acquireGps()
+        TripEngine.onAsk = ::ask
         if (TripEngine.driving && !DriveService.running) DriveService.start(carContext)
         redrawSoon()
     }
@@ -62,6 +64,7 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
     override fun onStop(owner: LifecycleOwner) {
         TripEngine.unlisten(changed)
         TripEngine.releaseGps()
+        TripEngine.onAsk = null
     }
 
     override fun onDestroy(owner: LifecycleOwner) = tiles.close()
@@ -79,16 +82,17 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
                 if (layout.side == CarLayout.Side.STOPS) strip.addAction(ahead.build())
                 if (layout.side == CarLayout.Side.WEATHER) strip.addAction(details(R.drawable.ic_pace))
             }
-            val talking = TripEngine.guide == Guide.VOICE && !TripEngine.held
-            if (TripEngine.driving && !layout.details && layout.side == null) strip.addAction(button().setIcon(icon(if (talking) R.drawable.ic_voice else R.drawable.ic_mute)).setOnClickListener {
-                TripEngine.setGuide(if (talking) Guide.SILENT else Guide.VOICE)
-                toast(if (talking) "Directions are silent" else "Directions are spoken")
+            if (TripEngine.driving && !layout.details && layout.side == null) strip.addAction(button().setIcon(icon(R.drawable.ic_cup)).setOnClickListener {
+                toast(TripEngine.restSoon())
             }.build())
             if (layout.details) strip.addAction(button().setIcon(icon(R.drawable.ic_fuel)).setOnClickListener {
                 TripEngine.filledUp()
                 toast("Tank set to full")
             }.build())
             if (layout.details) strip.addAction(details(R.drawable.ic_nav))
+            // The stops have their own button here: what the arrival bar counts down to.
+            else if (layout.side == CarLayout.Side.STOPS && TripEngine.driving) strip.addAction(button()
+                .setIcon(icon(if (TripEngine.barNext) R.drawable.ic_pin else R.drawable.ic_bed)).setOnClickListener { swapBar() }.build())
             else strip.addAction(side(CarLayout.Side.WEATHER, R.drawable.ic_cloud, null))
         }
         // Four buttons at most. Before leaving, the weather view can switch between now and on arrival.
@@ -135,6 +139,26 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
         redrawSoon()
         invalidate()
     }.build()
+
+    private fun swapBar() {
+        TripEngine.swapBar()
+        toast(if (TripEngine.barNext) "Showing the next stop" else "Showing the end of the day's drive")
+    }
+
+    /** Asks over the map whether it's time for a rest. */
+    private fun ask(a: com.jason.roadtrip.Alert) {
+        if (!runCatching { carContext.carAppApiLevel >= 5 }.getOrDefault(false)) return TripEngine.onAlert?.invoke(a) ?: Unit
+        val app = carContext.getCarService(AppManager::class.java)
+        fun answer(s: String, f: () -> Unit) = Action.Builder().setTitle(s).setOnClickListener {
+            app.dismissAlert(a.id)
+            f()
+        }.build()
+        runCatching {
+            app.showAlert(Alert.Builder(a.id, CarText.create(a.title), 30_000).setSubtitle(CarText.create(a.text)).setIcon(icon(a.icon))
+                .addAction(answer("Rest soon") { toast(TripEngine.restSoon()) })
+                .addAction(answer("I'm good") { toast("I'll ask again in half an hour") }).build())
+        }.onFailure { TripEngine.onAlert?.invoke(a) }
+    }
 
     /** Auto, light, dark, and round again. The picture is the one in use. */
     private fun colours() = button().setIcon(icon(when (TripEngine.look) {
@@ -199,6 +223,10 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
     override fun onStableAreaChanged(a: Rect) {
         stable = Rect(a)
         redrawSoon()
+    }
+
+    override fun onClick(x: Float, y: Float) {
+        if (TripEngine.driving && layout.bar?.contains(x, y) == true) swapBar()
     }
 
     override fun onScroll(dx: Float, dy: Float) {

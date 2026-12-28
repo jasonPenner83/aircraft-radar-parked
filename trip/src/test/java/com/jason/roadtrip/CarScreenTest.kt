@@ -191,6 +191,57 @@ class CarScreenTest {
         assertEquals(6, (com.jason.roadtrip.car.ThemeScreen(TestCarContext.createCarContext(app)).onGetTemplate() as ListTemplate).singleList!!.items.size)
     }
 
+    @Test fun asksForARestInsteadOfPlanningOne() {
+        val t = Fake.trip(now)
+        fun go(km: Double, auto: Boolean) = TripEngine.setForTest(t, Settings(tankL = 200.0, breakEveryMin = 60, autoBreaks = auto), 200.0, km, true, t.route.pointAt(km), 100.0)
+        go(0.0, true); assertTrue(TripEngine.plan!!.stops.any { it.rest })
+        go(0.0, false); assertTrue(TripEngine.plan!!.stops.isEmpty())
+        val asked = ArrayList<com.jason.roadtrip.Alert>()
+        TripEngine.onAlert = { asked += it }
+        val base = now
+        var i = 0
+        var km = 0.0
+        while (km < 190) {
+            i++
+            km += .7
+            TripEngine.wallClock = { base + i * 25L }
+            val p = t.route.pointAt(km)
+            TripEngine.onFix(Location("gps").apply {
+                latitude = p.lat; longitude = p.lon; speed = 28f
+                elapsedRealtimeNanos = 50_000_000_000_000_000L + i * 25_000_000_000L
+            })
+        }
+        TripEngine.onAlert = null
+        val q = asked.filter { it.ask }
+        println("ASKED " + asked.map { it.title + " | " + it.text })
+        // After an hour, and again half an hour later.
+        assertEquals(2, q.size)
+        val spot = TripEngine.restSpot()!!
+        val at = t.route.snap(LatLon(spot.lat, spot.lon)).km
+        assertTrue("$at", at > TripEngine.kmNow + 3 && at < TripEngine.kmNow + 91)
+        val old = TripEngine.router
+        TripEngine.router = { _, _ -> t.route }
+        val said = TripEngine.restSoon()
+        settle { TripEngine.trip!!.vias.any { it.kind == StopKind.BREAK && it.name == spot.name } }
+        TripEngine.router = old
+        assertTrue(said, said.startsWith("Rest at ${spot.name}"))
+        TripEngine.wallClock = { System.currentTimeMillis() / 1000 }
+        TripEngine.endDrive()
+    }
+
+    @Test fun theArrivalBarSwitchesToTheNextStop() {
+        put(60.0, 118.0)
+        val day = TripEngine.barTimes()!!
+        assertEquals(TripEngine.arrivals()!!.mine, day.mine)
+        TripEngine.swapBar()
+        val next = TripEngine.barTimes()!!
+        assertEquals(TripEngine.plan!!.stops.first { it.km > 60 }.km, next.km, .01)
+        assertTrue(next.mine < day.mine)
+        shot("bar-next", details = false)
+        TripEngine.swapBar()
+        assertEquals(day.km, TripEngine.barTimes()!!.km, .01)
+    }
+
     /** Android Auto's media card covers the right of the map without making the map itself smaller. */
     @Test fun fitsBesideTheMediaCard() {
         fun area(top: Int, right: Int) = android.graphics.Rect(0, top, right, 415)

@@ -15,6 +15,7 @@ import androidx.car.app.model.SearchTemplate
 import androidx.car.app.model.Template
 import com.jason.roadtrip.Ahead
 import com.jason.roadtrip.DriveService
+import com.jason.roadtrip.Guide
 import com.jason.roadtrip.R
 import com.jason.roadtrip.TripEngine
 import com.jason.roadtrip.core.LatLon
@@ -80,9 +81,19 @@ class MenuScreen(ctx: CarContext) : Screen(ctx) {
             .setOnClickListener { screenManager.push(FindScreen(carContext)) }.build())
         return ListTemplate.Builder().setTitle("Add a stop").setHeaderAction(Action.BACK)
             .setActionStrip(ActionStrip.Builder().addAction(Action.Builder().setTitle("Theme")
-                .setOnClickListener { screenManager.push(ThemeScreen(carContext)) }.build()).build())
+                .setOnClickListener { screenManager.push(ThemeScreen(carContext)) }.build()).addAction(voice()).build())
             .setSingleList(list.build()).build()
     }
+}
+
+/** Turns the spoken directions on and off. */
+private fun Screen.voice(): Action {
+    val talking = TripEngine.guide == Guide.VOICE && !TripEngine.held
+    return Action.Builder().setIcon(icon(if (talking) R.drawable.ic_voice else R.drawable.ic_mute)).setOnClickListener {
+        TripEngine.setGuide(if (talking) Guide.SILENT else Guide.VOICE)
+        CarToast.makeText(carContext, if (talking) "Directions are silent" else "Directions are spoken", CarToast.LENGTH_SHORT).show()
+        screenManager.popToRoot()
+    }.build()
 }
 
 /** Looks for this screen. Tapping one puts it on and goes back to the map. */

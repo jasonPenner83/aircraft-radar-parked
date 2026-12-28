@@ -26,6 +26,9 @@ import rikka.shizuku.Shizuku;
 final class Updater {
     static final String RELEASE_API =
             "https://api.github.com/repos/jasonPenner83/aircraft-radar-parked/releases/tags/trip-latest";
+    /** The same files without the API, which is a different host. */
+    static final String FILES =
+            "https://github.com/jasonPenner83/aircraft-radar-parked/releases/download/trip-latest/";
     static final String APK_NAME = "RoadTrip.apk";
     static final String VERSION_NAME = "version.txt";
     private static final String PLAY_STORE = "com.android.vending";
@@ -43,7 +46,28 @@ final class Updater {
 
     private Updater() {}
 
+    /** Asks both addresses in turn, a few times over, since a phone on the highway drops out for a moment. */
     static Release latest() throws Exception {
+        Exception first = null;
+        for (int i = 0; i < 6; i++) {
+            try {
+                return i % 2 == 0 ? fromApi() : fromFiles();
+            } catch (Exception e) {
+                if (first == null) first = e;
+                if (i % 2 == 1 && i < 5) Thread.sleep(2_000);
+            }
+        }
+        throw first;
+    }
+
+    private static Release fromFiles() throws Exception {
+        Release r = new Release();
+        r.versionCode = Integer.parseInt(com.jason.roadtrip.net.Http.INSTANCE.get(FILES + VERSION_NAME).trim());
+        r.apkUrl = FILES + APK_NAME;
+        return r;
+    }
+
+    private static Release fromApi() throws Exception {
         JSONObject rel = new JSONObject(com.jason.roadtrip.net.Http.INSTANCE.get(RELEASE_API));
         JSONArray assets = rel.getJSONArray("assets");
         Release r = new Release();
@@ -87,6 +111,19 @@ final class Updater {
     static void downloadAndInstall(Context ctx, Release r, Progress progress) throws Exception {
         if (shizukuState() != ShizukuState.READY) throw new Exception("Shizuku isn't running or allowed");
         File file = new File(ctx.getCacheDir(), "trip-update.apk");
+        for (int i = 1; ; i++) {
+            try {
+                download(r, file, progress);
+                break;
+            } catch (java.io.IOException e) {
+                if (i == 3) throw new Exception("The connection dropped during the download. Try again in better signal.", e);
+                Thread.sleep(2_000);
+            }
+        }
+        install(file);
+    }
+
+    private static void download(Release r, File file, Progress progress) throws Exception {
         HttpURLConnection c = (HttpURLConnection) new URL(r.apkUrl).openConnection();
         c.setInstanceFollowRedirects(true);
         c.setConnectTimeout(15_000);
@@ -110,10 +147,14 @@ final class Updater {
                         }
                     }
                 }
+                if (total > 0 && done != total) throw new java.io.IOException("Cut off");
             }
         } finally {
             c.disconnect();
         }
+    }
+
+    private static void install(File file) throws Exception {
         long size = file.length();
         if (size < 50_000) throw new Exception("The download looks incomplete");
 

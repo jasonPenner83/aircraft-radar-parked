@@ -38,6 +38,9 @@ It's a Car App Library app in the navigation category, so unlike the parked apps
   the least driving first. In the truck, earlier searches and common names can be tapped, since the keyboard only opens while parked.
 - **Themes** for the truck screen: standard, LCARS, Vice, glass cockpit, Cyber and Aurora. Pick one under Settings on the phone, or with the
   Theme button behind the search button in the truck. Caution and danger keep their own amber and red in every theme.
+- **Rests**: after the time set for a break, the app asks how you're doing, with "Rest soon" and "I'm good" as answers. The cup button adds a rest
+  at the next good place at any time. Settings can put breaks in the plan by itself instead.
+- The **arrival bar** shows the end of the day's drive or the next stop. Tap it, or use the button in the Stops list, to switch.
 - **Pace meter**: speed against the posted limit, and what the extra speed buys over the rest of the
   drive: minutes saved, fuel cost, and whether it forces another fuel stop.
 - **Reminders** for fuel, breaks and bad weather ahead pop up over whatever is on the car screen.

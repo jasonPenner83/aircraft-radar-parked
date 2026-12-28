@@ -79,6 +79,10 @@
             </intent-filter>
         </receiver>
 
+        <receiver
+            android:name=".RestReceiver"
+            android:exported="false" />
+
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
             android:authorities="${applicationId}.shizuku"

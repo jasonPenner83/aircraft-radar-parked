@@ -13,6 +13,8 @@ data class Settings(
     val fuelMin: Int = 10,
     val fastMin: Int = 20,
     val mealMin: Int = 60,
+    /** Puts a break in the plan every [breakEveryMin]. Without it, the app asks along the way instead. */
+    val autoBreaks: Boolean = true,
 ) {
     fun minutes(k: StopKind) = when (k) {
         StopKind.BREAK -> breakMin
@@ -246,7 +248,7 @@ object Planner {
             val breakKm = route.kmAt(route.secAt(pos) + max(0.0, breakSec - awake))
             val needFuel = toReserve < end
             // Skip a break that would land in the last stretch of the drive.
-            val needBreak = route.secAt(end) - route.secAt(pos) > (breakSec - awake) + breakSec * 0.2
+            val needBreak = s.autoBreaks && route.secAt(end) - route.secAt(pos) > (breakSec - awake) + breakSec * 0.2
             if (!needFuel && !needBreak) break
             // A skipped break counts as taken: the clock to the next one starts from there.
             val skipped = if (needBreak) skip.firstOrNull { it > pos && it <= breakKm + SKIP_KM } else null
