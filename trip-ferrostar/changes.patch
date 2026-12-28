@@ -60,7 +60,7 @@ diff -ruN a/main/java/com/jason/roadtrip/MainActivity.kt b/main/java/com/jason/r
              button("Share my ETA", false) { shareEta() },
          ).pad(0, 8, 0, 14))
          fuelText()?.let { body.addView(label(it, 13f, Ink.DIM).pad(0, 0, 0, 12)) }
-@@ -780,8 +780,37 @@
+@@ -814,8 +814,37 @@
      }
  
      private fun guideDialog() {
@@ -127,7 +127,7 @@ diff -ruN a/main/java/com/jason/roadtrip/TripEngine.kt b/main/java/com/jason/roa
              own(t), t.arriveBy, t.skips)
          lastPlan = now()
      }
-@@ -818,20 +821,22 @@
+@@ -836,20 +839,22 @@
              return
          }
          val r = t.route
@@ -153,7 +153,7 @@ diff -ruN a/main/java/com/jason/roadtrip/TripEngine.kt b/main/java/com/jason/roa
                  lastReroute = now()
                  offSince = 0
                  val km = kmNow
-@@ -871,7 +876,11 @@
+@@ -889,7 +894,11 @@
              }
          }
  
@@ -166,7 +166,7 @@ diff -ruN a/main/java/com/jason/roadtrip/TripEngine.kt b/main/java/com/jason/roa
          // With directions on, see the driver to the door; otherwise the last stretch is theirs.
          val left = r.totalKm - kmNow
          if (s.offKm < 0.5 && (left < .05 || (left < .5 && (!guiding || kmh < 4)))) {
-@@ -916,12 +925,20 @@
+@@ -934,12 +943,20 @@
          }
      }
  
@@ -228,8 +228,8 @@ diff -ruN a/main/java/com/jason/roadtrip/car/MapScreen.kt b/main/java/com/jason/
                  if (layout.side == CarLayout.Side.WEATHER) strip.addAction(details(R.drawable.ic_pace))
              }
              val talking = TripEngine.guide == Guide.VOICE && !TripEngine.held
--            if (TripEngine.driving && !layout.details && layout.side == null) strip.addAction(Action.Builder().setIcon(icon(if (talking) R.drawable.ic_voice else R.drawable.ic_mute)).setOnClickListener {
-+            if (TripEngine.driving && !layout.details && layout.side == null && !com.jason.roadtrip.Gmaps.on) strip.addAction(Action.Builder().setIcon(icon(if (talking) R.drawable.ic_voice else R.drawable.ic_mute)).setOnClickListener {
+-            if (TripEngine.driving && !layout.details && layout.side == null) strip.addAction(button().setIcon(icon(if (talking) R.drawable.ic_voice else R.drawable.ic_mute)).setOnClickListener {
++            if (TripEngine.driving && !layout.details && layout.side == null && !com.jason.roadtrip.Gmaps.on) strip.addAction(button().setIcon(icon(if (talking) R.drawable.ic_voice else R.drawable.ic_mute)).setOnClickListener {
                  TripEngine.setGuide(if (talking) Guide.SILENT else Guide.VOICE)
                  toast(if (talking) "Directions are silent" else "Directions are spoken")
              }.build())

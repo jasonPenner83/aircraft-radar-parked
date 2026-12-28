@@ -57,7 +57,7 @@ object Ahead {
         val out = ArrayList<Pair<Double, String>>()
         for (rank in 0..2) for (x in ahead.filter { it.rank == rank }) {
             // On the move, sooner matters more than bigger.
-            if (e.driving && kind != StopKind.NIGHT && x.km > e.kmNow + 350) continue
+            if (e.driving && kind != StopKind.NIGHT && x.km > e.kmNow + 350 && rank > 0) continue
             if (out.size < max && out.none { Math.abs(it.first - x.km) < apart }) out += x.km to x.name
         }
         if (out.isEmpty()) {

@@ -16,7 +16,10 @@ import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.Locale
 
-data class Place(val name: String, val detail: String, val lat: Double, val lon: Double)
+data class Place(val name: String, val detail: String, val lat: Double, val lon: Double) {
+    /** What the map says it is, such as fast_food. Empty for most. */
+    var type = ""
+}
 
 internal fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 private fun f5(d: Double) = String.format(Locale.US, "%.5f", d)
@@ -73,10 +76,50 @@ object Search {
             .sortedBy { it.cost }.take(8)
     }
 
+    private fun plain(s: String) = java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD).filter { it.isLetterOrDigit() }
+
+    /** Only what really goes by the name asked for: "a and w" and "A&W" are the same, "West Avenue" isn't. */
+    fun called(l: List<Place>, q: String): List<Place> {
+        val want = plain(q.replace(" and ", " & ", true))
+        return if (want.isEmpty()) emptyList() else l.filter { plain(it.name.replace(" and ", " & ", true)).contains(want) }
+    }
+
+    /**
+     * Places by name around [km] along the route, such as every A&W in a city, the one that costs the least time first.
+     * [from] is where the truck is: nothing behind it counts.
+     */
+    fun named(route: Route, km: Double, q: String, from: Double = 0.0, pois: List<Poi> = emptyList()): List<Near> {
+        val p = route.pointAt(km)
+        val up = .14
+        val side = up / Math.cos(Math.toRadians(p.lat))
+        val box = "${f4(p.lon - side)},${f4(p.lat - up)},${f4(p.lon + side)},${f4(p.lat + up)}"
+        val first = runCatching {
+            called(parse(Http.get("https://photon.komoot.io/api/?limit=50&lang=en&q=${enc(q.trim())}&lat=${f5(p.lat)}&lon=${f5(p.lon)}&bbox=$box")), q)
+        }
+        // Photon can trip over names like A&W. Overpass looks at the name as it's written.
+        val found = first.getOrNull()?.takeIf { it.isNotEmpty() } ?: runCatching { called(Along.named(p, q), q) }.getOrElse { throw first.exceptionOrNull() ?: it }
+        val l = nearOf(found, route, km).filter { it.km > from + 1 }.take(25)
+        if (l.isEmpty()) return l
+        val a = maxOf(from, minOf(km, l.minOf { it.km }) - 4)
+        val b = minOf(route.totalKm, maxOf(km, l.maxOf { it.km }) + 4)
+        val add = runCatching { Router.detours(route.pointAt(a), l.map { LatLon(it.place.lat, it.place.lon) }, route.pointAt(b)) }
+            .onFailure { android.util.Log.w("RoadTrip", "detours: ${it.message}") }.getOrNull()
+        return l.mapIndexed { i, n -> Near(n.place, n.km, n.offKm, pumpBy(pois, n.place.lat, n.place.lon), add?.getOrNull(i)) }.sortedBy { it.cost }.take(8)
+    }
+
+    /** What kind of stop a found place makes. */
+    fun kindOf(p: Place) = when (p.type) {
+        "fast_food", "food_court", "ice_cream" -> StopKind.FAST_FOOD
+        "restaurant", "pub", "bar" -> StopKind.RESTAURANT
+        "fuel" -> StopKind.FUEL
+        "hotel", "motel", "guest_house", "hostel" -> StopKind.NIGHT
+        else -> StopKind.BREAK
+    }
+
     fun nearOf(l: List<Place>, route: Route, km: Double): List<Near> = l.map {
         val s = route.snap(LatLon(it.lat, it.lon), km - 25, km + 25)
         Near(it, s.km, s.offKm)
-    }.filter { it.offKm < 7 }.distinctBy { it.place.name + it.place.detail }.sortedBy { it.offKm }.take(40)
+    }.filter { it.offKm < 7 }.distinctBy { if (it.place.detail.any { c -> c.isDigit() }) it.place.name + it.place.detail else "${it.place.lat} ${it.place.lon}" }.sortedBy { it.offKm }.take(40)
 
     /** What's at a spot pressed on the map. From far out ([town]), that means the nearest town. */
     fun at(p: LatLon, town: Boolean): Place {
@@ -97,7 +140,7 @@ object Search {
             val name = p.str("name").ifEmpty { street }.ifEmpty { return@mapNotNull null }
             val detail = listOf(street, p.str("city"), p.str("state"), p.str("country"))
                 .filter { it.isNotEmpty() && it != name }.distinct().joinToString(", ")
-            Place(name, detail, c.getDouble(1), c.getDouble(0))
+            Place(name, detail, c.getDouble(1), c.getDouble(0)).also { it.type = p.str("osm_value") }
         }.distinctBy { it.name + it.detail }
     }
 }
@@ -375,6 +418,32 @@ object Along {
             "nwr[amenity=fuel](around:2500,$pts);" +
             "nwr[highway~\"^(services|rest_area)$\"](around:1000,$pts);" +
             "node[place~\"^(city|town|village)$\"](around:8000,$pts););out center tags;"
+    }
+
+    /** Everything around [p] with [q] in its name, whichever way "and" is written. */
+    fun named(p: LatLon, q: String): List<Place> {
+        val words = q.trim().split(Regex("\\s+(?:and|&)\\s+|\\s*&\\s*|[\\s\"'’\\\\]+")).filter { it.isNotEmpty() }.map { Regex("[^\\p{L}\\p{N}]").replace(it, ".") }
+        val body = "data=" + enc("[out:json][timeout:15];nwr[name~\"${words.joinToString(".{0,5}")}\",i][!highway][!place](around:15000,${f4(p.lat)},${f4(p.lon)});out center tags 60;")
+        var last: Throwable? = null
+        for (h in HOSTS) runCatching {
+            val r = String(Http.bytes(h, body.toByteArray(), "application/x-www-form-urlencoded", 15_000))
+            if (!complete(r)) throw java.io.IOException("incomplete")
+            return places(r)
+        }.onFailure { last = it }
+        throw last!!
+    }
+
+    internal fun places(body: String): List<Place> {
+        val a = JSONObject(body).getJSONArray("elements")
+        return (0 until a.length()).mapNotNull { i ->
+            val e = a.getJSONObject(i)
+            val t = e.optJSONObject("tags") ?: return@mapNotNull null
+            val at = e.optJSONObject("center") ?: e
+            if (at.isNull("lat")) return@mapNotNull null
+            val street = listOf(t.str("addr:housenumber"), t.str("addr:street")).filter { it.isNotEmpty() }.joinToString(" ")
+            Place(t.str("name"), listOf(street, t.str("addr:city")).filter { it.isNotEmpty() }.joinToString(", "), at.getDouble("lat"), at.getDouble("lon"))
+                .also { it.type = t.str("amenity").ifEmpty { t.str("tourism") }.ifEmpty { t.str("shop") } }
+        }
     }
 
     /** Overpass can answer 200 with an error page, or with a partial list and a remark. */

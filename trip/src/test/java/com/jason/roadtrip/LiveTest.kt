@@ -90,6 +90,16 @@ class LiveTest {
             assertTrue(p.stops.count { it.night } == 1)
             assertTrue(p.arrival <= by)
         }
+        // By name, around the biggest town on the way.
+        f.towns.filter { it.rank == 0 && it.km in 100.0..r.totalKm - 50 }.minByOrNull { it.offKm }?.let { c ->
+            for (q in listOf("A&W", "Tim Hortons")) {
+                val l = Search.named(r, c.km, q, 0.0, f.pois)
+                println("LIVE named $q in ${c.name} " + l.map { "${it.place.name} ${it.place.type} ${it.place.detail}: ${it.offText()}" })
+                assertTrue("no $q in ${c.name}", l.isNotEmpty())
+                assertTrue(l.zipWithNext().all { (a, b) -> a.cost <= b.cost })
+                Thread.sleep(1500)
+            }
+        }
         TripEngine.setForTest(t, Settings(), 125.0, 0.0, false, wpg, Double.NaN)
         for ((name, km, kmh) in listOf(Triple("live-start", 0.0, Double.NaN), Triple("live-highway", 150.0, 118.0))) {
             TripEngine.setForTest(t, Settings(), 70.0, km, true, r.pointAt(km), kmh)

@@ -547,6 +547,24 @@ object TripEngine {
         else change(t, t.vias.filter { it.km > kmNow }.map { if (it === old) Via(p.name, p.lat, p.lon, true, kind = kind) else it })
     }
 
+    /**
+     * Puts a place found by name into the trip. It takes over from the driver's own stop at [at] when that was for the
+     * same thing; otherwise, like a burger near the hotel, it's one more stop. Returns the name it replaced.
+     */
+    fun addFound(p: Place, kind: StopKind, at: LatLon?): String? {
+        val old = trip?.vias?.firstOrNull { at != null && it.lat == at.lat && it.lon == at.lon && it.km > kmNow && it.kind == kind }
+        moveStop(if (old != null) at else null, p, kind)
+        return old?.name
+    }
+
+    /** What was looked for by name before, newest first. */
+    val hunts get() = (prefs.getString("hunts", "") ?: "").split("\n").filter { it.isNotEmpty() }
+
+    fun hunted(q: String) {
+        val s = q.trim().replace("\n", " ")
+        prefs.edit().putString("hunts", (listOf(s) + hunts.filter { !it.equals(s, true) }).take(6).joinToString("\n")).apply()
+    }
+
     /** Runs the route right up to a planned stop, which becomes the driver's own. */
     fun guideTo(s: Stop) = addStop(Place(s.name, s.town, s.lat, s.lon), if (s.fuel) StopKind.FUEL else StopKind.BREAK)
 

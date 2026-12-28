@@ -533,12 +533,21 @@ class CarScreenTest {
             val s = ScreenController(make()).moveToState(Lifecycle.State.STARTED)
             s.screen.onGetTemplate()
         }
+        // A host new enough to know about buttons that stay.
+        androidx.car.app.CarContext::class.java.declaredMethods.first { it.name == "updateHandshakeInfo" }.apply { isAccessible = true }
+            .invoke(c, androidx.car.app.HandshakeInfo("host", 7))
+        val kept = (MapScreen(c).onGetTemplate() as NavigationTemplate).actionStrip!!.actions
+        assertTrue(kept.isNotEmpty() && kept.all { it.flags and androidx.car.app.model.Action.FLAG_IS_PERSISTENT != 0 })
         val l = AheadScreen(c).onGetTemplate() as ListTemplate
         assertTrue(l.singleList!!.items.size in 3..6)
         TripEngine.setForTest(ownStops(Fake.trip(now)), Settings(tankL = 87.0), 60.0, 0.0, false, null, Double.NaN)
         val food = Ahead.all(TripEngine).first { it.own == StopKind.FAST_FOOD }
-        assertEquals(3, (com.jason.roadtrip.car.OwnScreen(c, food).onGetTemplate() as ListTemplate).singleList!!.items.size)
+        assertEquals(4, (com.jason.roadtrip.car.OwnScreen(c, food).onGetTemplate() as ListTemplate).singleList!!.items.size)
         AheadScreen(c).onGetTemplate()
+        TripEngine.hunted("Playground")
+        val names = (com.jason.roadtrip.car.NamedScreen(c, Ahead.Spot(80.0, "Portage la Prairie", "", ""), food.nav).onGetTemplate() as androidx.car.app.model.SearchTemplate).itemList!!.items
+        assertEquals(6, names.size)
+        assertEquals("Playground", (names[0] as androidx.car.app.model.Row).title.toString())
         TripEngine.setForTest(null, Settings(tankL = 87.0), 87.0, 0.0, false, null, Double.NaN)
         assertTrue(MapScreen(c).onGetTemplate() is NavigationTemplate)
         AheadScreen(c).onGetTemplate()

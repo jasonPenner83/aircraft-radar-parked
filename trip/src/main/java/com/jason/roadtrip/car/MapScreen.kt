@@ -70,7 +70,7 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
         buttons = buttonKey()
         val strip = ActionStrip.Builder()
         if (has) {
-            val ahead = Action.Builder().setIcon(icon(R.drawable.ic_list)).setOnClickListener { screenManager.push(AheadScreen(carContext)) }
+            val ahead = button().setIcon(icon(R.drawable.ic_list)).setOnClickListener { screenManager.push(AheadScreen(carContext)) }
             if (layout.details) strip.addAction(ahead.setTitle("Ahead").build())
             else {
                 strip.addAction(side(CarLayout.Side.STOPS, R.drawable.ic_flag, if (layout.side == null) "Stops" else null))
@@ -79,11 +79,11 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
                 if (layout.side == CarLayout.Side.WEATHER) strip.addAction(details(R.drawable.ic_pace))
             }
             val talking = TripEngine.guide == Guide.VOICE && !TripEngine.held
-            if (TripEngine.driving && !layout.details && layout.side == null) strip.addAction(Action.Builder().setIcon(icon(if (talking) R.drawable.ic_voice else R.drawable.ic_mute)).setOnClickListener {
+            if (TripEngine.driving && !layout.details && layout.side == null) strip.addAction(button().setIcon(icon(if (talking) R.drawable.ic_voice else R.drawable.ic_mute)).setOnClickListener {
                 TripEngine.setGuide(if (talking) Guide.SILENT else Guide.VOICE)
                 toast(if (talking) "Directions are silent" else "Directions are spoken")
             }.build())
-            if (layout.details) strip.addAction(Action.Builder().setIcon(icon(R.drawable.ic_fuel)).setOnClickListener {
+            if (layout.details) strip.addAction(button().setIcon(icon(R.drawable.ic_fuel)).setOnClickListener {
                 TripEngine.filledUp()
                 toast("Tank set to full")
             }.build())
@@ -91,23 +91,26 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
             else strip.addAction(side(CarLayout.Side.WEATHER, R.drawable.ic_cloud, null))
         }
         // Four buttons at most. Before leaving, the weather view can switch between now and on arrival.
-        if (has && layout.details && !TripEngine.driving) strip.addAction(Action.Builder().setIcon(icon(R.drawable.ic_cloud))
+        if (has && layout.details && !TripEngine.driving) strip.addAction(button().setIcon(icon(R.drawable.ic_cloud))
             .setOnClickListener { toggleWeather(carContext) }.build())
         else if (has && TripEngine.driving && layout.side == CarLayout.Side.STOPS) strip.addAction(wholeRoute())
         else if (has && !layout.details && layout.side == CarLayout.Side.WEATHER) strip.addAction(colours())
-        else strip.addAction(Action.Builder().setIcon(icon(R.drawable.ic_search))
+        else strip.addAction(button().setIcon(icon(R.drawable.ic_search))
             .setOnClickListener { screenManager.push(if (TripEngine.trip != null) MenuScreen(carContext) else FindScreen(carContext)) }.build())
 
         val map = ActionStrip.Builder()
-            .addAction(Action.Builder().setIcon(icon(R.drawable.ic_plus)).setOnClickListener { zoom(1.0) }.build())
-            .addAction(Action.Builder().setIcon(icon(R.drawable.ic_minus)).setOnClickListener { zoom(-1.0) }.build())
+            .addAction(button().setIcon(icon(R.drawable.ic_plus)).setOnClickListener { zoom(1.0) }.build())
+            .addAction(button().setIcon(icon(R.drawable.ic_minus)).setOnClickListener { zoom(-1.0) }.build())
             .addAction(if (layout.details) swapView() else compass())
             .addAction(Action.PAN)
         return NavigationTemplate.Builder().setActionStrip(strip.build()).setMapActionStrip(map.build()).build()
     }
 
+    /** Buttons fade out after a few seconds unless they're marked to stay. */
+    private fun button() = Action.Builder().apply { if (runCatching { carContext.carAppApiLevel >= 5 }.getOrDefault(false)) setFlags(Action.FLAG_IS_PERSISTENT) }
+
     /** A button that opens a list beside the turn, or puts it away. Only one button may have a word on it. */
-    private fun side(s: CarLayout.Side, image: Int, title: String?) = Action.Builder().setIcon(icon(image)).apply {
+    private fun side(s: CarLayout.Side, image: Int, title: String?) = button().setIcon(icon(image)).apply {
         if (layout.side == s) setTitle("Hide") else if (title != null) setTitle(title)
     }.setOnClickListener {
         layout.side = if (layout.side == s) null else s
@@ -116,7 +119,7 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
     }.build()
 
     /** The weather timeline with the pace panel, or back to the map. */
-    private fun details(image: Int) = Action.Builder().setIcon(icon(image)).setOnClickListener {
+    private fun details(image: Int) = button().setIcon(icon(image)).setOnClickListener {
         layout.details = !layout.details
         layout.free = false
         redrawSoon()
@@ -124,7 +127,7 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
     }.build()
 
     /** Swaps north up and track up. The picture is the one in use. From the whole route it goes back to the truck. */
-    private fun compass() = Action.Builder().setIcon(icon(if (TripEngine.trackUp) R.drawable.ic_nav else R.drawable.ic_north)).setOnClickListener {
+    private fun compass() = button().setIcon(icon(if (TripEngine.trackUp) R.drawable.ic_nav else R.drawable.ic_north)).setOnClickListener {
         if (layout.overview) layout.overview = false else TripEngine.turnMap(!TripEngine.trackUp)
         layout.free = false
         toast(if (TripEngine.trackUp) "Track up" else "North up")
@@ -133,7 +136,7 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
     }.build()
 
     /** Auto, light, dark, and round again. The picture is the one in use. */
-    private fun colours() = Action.Builder().setIcon(icon(when (TripEngine.look) {
+    private fun colours() = button().setIcon(icon(when (TripEngine.look) {
         TripEngine.Look.AUTO -> R.drawable.ic_auto
         TripEngine.Look.LIGHT -> R.drawable.ic_light
         TripEngine.Look.DARK -> R.drawable.ic_dark
@@ -147,7 +150,7 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
     }.build()
 
     /** The whole route with every stop on it. */
-    private fun wholeRoute() = Action.Builder().setIcon(icon(R.drawable.ic_route)).setOnClickListener {
+    private fun wholeRoute() = button().setIcon(icon(R.drawable.ic_route)).setOnClickListener {
         layout.overview = true
         layout.side = null
         layout.free = false
@@ -157,7 +160,7 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
     }.build()
 
     /** In the detailed view: from a moved map back to the route, and after that, closer or wider. */
-    private fun swapView() = Action.Builder().setIcon(icon(R.drawable.ic_route)).setOnClickListener {
+    private fun swapView() = button().setIcon(icon(R.drawable.ic_route)).setOnClickListener {
         if (TripEngine.closeUp()) layout.wide = !layout.wide && !layout.free
         else if (layout.free) layout.follow = false else layout.follow = !layout.follow
         layout.free = false

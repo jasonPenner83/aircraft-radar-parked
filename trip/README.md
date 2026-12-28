@@ -34,6 +34,8 @@ It's a Car App Library app in the navigation category, so unlike the parked apps
   track up and north up; on a map that turns, the names printed on it turn too. The whole route is a button in the Stops list,
   and light, dark or automatic colours are a button in the weather list. Next to Android
   Auto's media card everything moves into the part that shows.
+- **Search around a stop**: looks for a place by name around any stop or town, such as every A&W in a city, and puts the one that adds
+  the least driving first. In the truck, earlier searches and common names can be tapped, since the keyboard only opens while parked.
 - **Pace meter**: speed against the posted limit, and what the extra speed buys over the rest of the
   drive: minutes saved, fuel cost, and whether it forces another fuel stop.
 - **Reminders** for fuel, breaks and bad weather ahead pop up over whatever is on the car screen.

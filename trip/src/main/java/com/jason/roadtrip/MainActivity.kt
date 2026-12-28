@@ -748,9 +748,43 @@ class MainActivity : Activity() {
                 val l = f.getOrDefault(emptyList())
                 if (l.isEmpty()) return@post toast(if (f.isSuccess) "Nothing mapped around $name. Try another town, or search by name." else "Search isn't answering. Check your connection.")
                 AlertDialog.Builder(this).setTitle("${kind.label} around $name")
-                    .setItems(l.map { "${it.place.name}\n${it.offText()}" }.toTypedArray()) { _, w ->
+                    .setItems((l.map { "${it.place.name}\n${it.offText()}" } + "Search by name around $name").toTypedArray()) { _, w ->
+                        if (w == l.size) return@setItems nameDialog(km, name, replace)
                         val p = l[w].place
                         if (kind == StopKind.NIGHT) hotelDialog(p) { TripEngine.moveStop(replace, p, kind) } else TripEngine.moveStop(replace, p, kind)
+                    }.show()
+            }
+        }
+    }
+
+    /** Looks for a place by name around a stop or town, such as every A&W in a city. */
+    private fun nameDialog(km: Double, name: String, own: LatLon? = null) {
+        val box = EditText(this).apply {
+            hint = "A&W, Costco, playground…"
+            isSingleLine = true
+            setText(TripEngine.hunts.firstOrNull() ?: "")
+            selectAll()
+        }
+        AlertDialog.Builder(this).setTitle("Search around $name").setView(box)
+            .setPositiveButton("Search") { _, _ -> hunt(box.text.toString(), km, name, own) }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun hunt(q: String, km: Double, name: String, own: LatLon?) {
+        val r = TripEngine.trip?.route ?: return
+        if (q.isBlank()) return
+        TripEngine.hunted(q)
+        toast("Looking for $q around $name")
+        io.execute {
+            val f = runCatching { Search.named(r, km, q, TripEngine.kmNow, TripEngine.trip?.pois ?: emptyList()) }
+            main.post {
+                if (isFinishing || isDestroyed) return@post
+                val l = f.getOrDefault(emptyList())
+                if (l.isEmpty()) return@post toast(if (f.isSuccess) "No $q on the map around $name" else "Search isn't answering. Check your connection.")
+                AlertDialog.Builder(this).setTitle("$q around $name")
+                    .setItems(l.mapIndexed { i, n -> (if (i == 0 && l.size > 1) "Quickest: " else "") + "${n.place.name}\n${n.offText()}" + (if (n.place.detail.isEmpty()) "" else "\n${n.place.detail}") }.toTypedArray()) { _, w ->
+                        val p = l[w].place
+                        val old = TripEngine.addFound(p, Search.kindOf(p), own)
+                        toast(if (old == null) "Added ${p.name}" else "${p.name} instead of $old")
                     }.show()
             }
         }
@@ -795,6 +829,7 @@ class MainActivity : Activity() {
         val kind = i.own ?: StopKind.PASS
         val opts = ArrayList<Pair<String, () -> Unit>>()
         if (kind != StopKind.PASS) opts += (if (kind == StopKind.NIGHT) "Suggest hotels around here" else "Pick another place around here") to { nearDialog(kind, i.km, i.name, at) }
+        opts += "Search around here" to { nameDialog(i.km, i.name, at) }
         opts += "Navigate there in Google Maps" to go
         opts += "Change what it's for (${kind.label.lowercase()})" to { kindDialog(i.name) { TripEngine.setKind(at, it) } }
         opts += "Remove this stop" to { TripEngine.removeStop(at) }
@@ -806,6 +841,7 @@ class MainActivity : Activity() {
         if (s.real) opts += "Guide me there" to { TripEngine.guideTo(s) }
         opts += "Navigate there in Google Maps" to go
         opts += "Skip this stop\n${Ahead.skipText(s)}" to { TripEngine.skip(s) }
+        opts += "Search around here" to { nameDialog(s.km, s.town.ifEmpty { s.name }) }
         if (s.fuel) opts += "Another gas station around here" to { nearDialog(StopKind.FUEL, s.km, s.town.ifEmpty { s.name }) }
         if (s.rest) {
             opts += "Fast food around here instead" to { nearDialog(StopKind.FAST_FOOD, s.km, s.town.ifEmpty { s.name }) }

@@ -89,6 +89,7 @@ class OwnScreen(ctx: CarContext, private val i: Ahead.Item) : Screen(ctx) {
             list.addItem(Row.Builder().setTitle(if (kind == StopKind.NIGHT) "Suggest hotels around here" else "Pick another place around here")
                 .setImage(icon(kindIcon(kind)), Row.IMAGE_TYPE_ICON).setBrowsable(true)
                 .setOnClickListener { screenManager.push(NearScreen(carContext, kind, Ahead.Spot(i.km, i.name, i.time, ""), at)) }.build())
+            list.addItem(around(i, at))
             list.addItem(Row.Builder().setTitle("Remove this stop").setOnClickListener {
                 TripEngine.removeStop(at)
                 screenManager.popToRoot()
@@ -133,6 +134,12 @@ class NearScreen(ctx: CarContext, private val kind: StopKind, private val spot: 
 
     override fun onGetTemplate(): Template {
         val t = ListTemplate.Builder().setTitle(spot.name).setHeaderAction(Action.BACK)
+            .setActionStrip(ActionStrip.Builder().addAction(Action.Builder().setIcon(icon(R.drawable.ic_search)).setOnClickListener {
+                // Takes this screen's place: Android Auto only allows so many on top of each other.
+                val m = screenManager
+                m.pop()
+                m.push(NamedScreen(carContext, spot, replace))
+            }.build()).build())
         val l = found ?: return t.setLoading(true).build()
         val list = ItemList.Builder().setNoItemsMessage(note)
         for (n in l.take(6)) {
@@ -144,6 +151,65 @@ class NearScreen(ctx: CarContext, private val kind: StopKind, private val spot: 
                 }.build())
         }
         return t.setSingleList(list.build()).build()
+    }
+}
+
+/** The way into a search by name around one stop. */
+private fun Screen.around(i: Ahead.Item, own: LatLon?) = Row.Builder().setTitle("Search around here").addText("A place by name, quickest one first")
+    .setImage(icon(R.drawable.ic_search), Row.IMAGE_TYPE_ICON).setBrowsable(true)
+    .setOnClickListener { screenManager.push(NamedScreen(carContext, Ahead.Spot(i.km, i.stop?.town?.ifEmpty { null } ?: i.name, i.time, ""), own)) }.build()
+
+/**
+ * Finds a place by name around a stop or town. The keyboard only opens while parked, so what was searched for before
+ * and a few common names can be tapped.
+ */
+class NamedScreen(ctx: CarContext, private val spot: Ahead.Spot, private val own: LatLon?) : Screen(ctx) {
+    private val main = Handler(Looper.getMainLooper())
+    private var found: List<Search.Near>? = null
+    private var loading = false
+    private var note = ""
+
+    override fun onGetTemplate(): Template {
+        val t = SearchTemplate.Builder(object : SearchTemplate.SearchCallback {
+            override fun onSearchTextChanged(s: String) = Unit
+            override fun onSearchSubmitted(s: String) = search(s)
+        }).setHeaderAction(Action.BACK).setSearchHint("Search around ${spot.name}").setShowKeyboardByDefault(false)
+        if (loading) return t.setLoading(true).build()
+        val list = ItemList.Builder().setNoItemsMessage(note)
+        val l = found
+        if (l == null) for (q in (TripEngine.hunts + COMMON).distinctBy { it.lowercase() }.take(6))
+            list.addItem(Row.Builder().setTitle(q).setOnClickListener { search(q) }.build())
+        else for ((i, n) in l.take(6).withIndex()) {
+            val kind = Search.kindOf(n.place)
+            list.addItem(Row.Builder().setTitle(n.place.name).addText((if (i == 0 && l.size > 1) "Quickest. " else "") + n.offText() + (if (n.place.detail.isEmpty()) "" else ". " + n.place.detail))
+                .setImage(icon(kindIcon(kind)), Row.IMAGE_TYPE_ICON).setOnClickListener {
+                    val old = TripEngine.addFound(n.place, kind, own)
+                    CarToast.makeText(carContext, if (old == null) "Added ${n.place.name}" else "${n.place.name} instead of $old", CarToast.LENGTH_SHORT).show()
+                    screenManager.popToRoot()
+                }.build())
+        }
+        return t.setItemList(list.build()).build()
+    }
+
+    private fun search(q: String) {
+        val r = TripEngine.trip?.route
+        if (q.isBlank() || r == null || loading) return
+        loading = true
+        TripEngine.hunted(q)
+        invalidate()
+        Thread {
+            val f = runCatching { Search.named(r, spot.km, q, TripEngine.kmNow, TripEngine.trip?.pois ?: emptyList()) }
+            main.post {
+                loading = false
+                found = f.getOrDefault(emptyList())
+                note = if (f.isSuccess) "No \"$q\" on the map around ${spot.name}" else "Search isn't answering. Check the signal."
+                invalidate()
+            }
+        }.start()
+    }
+
+    companion object {
+        val COMMON = listOf("Tim Hortons", "A&W", "McDonald's", "Subway", "Dairy Queen", "Costco")
     }
 }
 
@@ -169,6 +235,7 @@ class StopScreen(ctx: CarContext, private val i: Ahead.Item) : Screen(ctx) {
         if (i.nav != null && s?.real == true) list.addItem(Row.Builder().setTitle("Navigate there in Google Maps")
             .setImage(icon(R.drawable.ic_nav), Row.IMAGE_TYPE_ICON)
             .setOnClickListener { navigate(carContext, i.nav, i.name) }.build())
+        if (s != null) list.addItem(around(i, null))
         if (s != null) list.addItem(Row.Builder().setTitle("Skip this stop").addText(Ahead.skipText(s))
             .setOnClickListener {
                 TripEngine.skip(s)

@@ -617,4 +617,19 @@ class CoreTest {
         val full = Planner.plan(r, pois, emptyList(), 0.0, 1_800_000_000L, 87.0, 0.0, s, listOf(Own(60.0, "Grill", 49.9, -98.0, 0, StopKind.RESTAURANT, 60, "Shell")))
         assertFalse(full.stops.first { it.own != null }.fuel)
     }
+
+    @Test fun findsPlacesByTheirName() {
+        fun p(n: String) = com.jason.roadtrip.net.Place(n, "", 50.0, -100.0)
+        val l = listOf(p("A&W"), p("A & W Restaurant"), p("A and W"), p("West Avenue"), p("McDonald's"), p("Café Ñandú"))
+        fun f(q: String) = com.jason.roadtrip.net.Search.called(l, q).map { it.name }
+        assertEquals(listOf("A&W", "A & W Restaurant", "A and W"), f("a&w"))
+        assertEquals(f("a&w"), f("A and W"))
+        assertEquals(listOf("McDonald's"), f("mcdonalds"))
+        assertEquals(listOf("Café Ñandú"), f("cafe nandu"))
+        assertEquals(emptyList<String>(), f(" & "))
+        val o = com.jason.roadtrip.net.Along.places("""{"elements":[{"type":"way","center":{"lat":50.1,"lon":-104.6},"tags":{"name":"A&W","amenity":"fast_food","addr:housenumber":"12","addr:street":"Example Avenue"}},{"type":"node","lat":50.2,"lon":-104.5,"tags":{"name":"A&W"}}]}""")
+        assertEquals(2, o.size)
+        assertEquals("12 Example Avenue", o[0].detail)
+        assertEquals(StopKind.FAST_FOOD, com.jason.roadtrip.net.Search.kindOf(o[0]))
+    }
 }
