@@ -404,11 +404,11 @@ class TripRenderer(private val tiles: TileStore) {
         var y = cy + rad + 14 * dp
         val lines = paceLines(pc, e, pl)
         for ((i, l) in lines.withIndex()) {
-            if (y > box.bottom - 8 * dp) break
+            if (y > box.bottom - 4 * dp) break
             text(if (i == 0) 18f else 14f, l.second, i == 0)
             fitText(l.first, box.width() - 16 * dp)
             c.drawText(l.first, cx, y, p)
-            y += (if (i == 0) 20 else 18) * dp
+            y += (if (i == 0) 19 else 17) * dp
         }
         p.textAlign = Paint.Align.LEFT
     }
@@ -430,6 +430,17 @@ class TripRenderer(private val tiles: TileStore) {
 
         /** The words under the dial. Kept apart from the drawing so they can be tested. */
         fun paceLines(pc: Pace?, e: TripEngine, pl: Itinerary): List<Pair<String, Int>> {
+            val l = gainLines(pc, e, pl)
+            val a = e.arrivals() ?: return l
+            val off = e.trip?.offsetAt(a.km) ?: return l
+            // Right under the headline, so they're the last to go when the panel is short.
+            return l.take(1) + listOf(
+                "Your speed ${e.time(a.mine, off)}" to Ink.TEXT,
+                "At the limit ${e.time(a.limit, off)}" to Ink.TEXT,
+            ) + l.drop(1)
+        }
+
+        private fun gainLines(pc: Pace?, e: TripEngine, pl: Itinerary): List<Pair<String, Int>> {
             val left = "${(pl.route.totalKm - e.kmNow).toInt()} km to go"
             if (pc == null) return listOf(left to Ink.TEXT, "Fuel ${e.fuelPct()?.toInt() ?: 100}%" to Ink.DIM)
             val gain = Pace.minutesText(pc.minutes)

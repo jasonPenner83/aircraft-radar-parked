@@ -65,6 +65,8 @@ The search button adds a stop; the speaker button mutes the directions.
 - Speed and fuel: Natural Resources Canada says 120 km/h burns about 20% more than 100 km/h. The app
   uses `(12000 + v²) / 22000`, which is constant rolling drag plus air drag that fits that figure.
 - The pace meter compares against holding the posted limit, only on stretches posted 80 km/h or more.
+  It also shows two arrival times, at the current speed and at the limit, with the planned stops in both. The current
+  speed counts as staying that far over or under the limit for the rest of the day.
 - Arrival times use normal road speeds plus the planned stops. There's **no live traffic**; Google Maps
   has that. Reported closures are shown, but the route isn't moved around them.
 - Fuel level comes from the truck if Sync 3 shares it. Otherwise it's estimated from distance and speed,

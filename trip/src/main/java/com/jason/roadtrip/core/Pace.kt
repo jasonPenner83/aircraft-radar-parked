@@ -24,7 +24,7 @@ data class Pace(
 
         fun of(route: Route, fromKm: Double, kmh: Double, limitKmh: Double, fuelL: Double, s: Settings, toKm: Double = route.totalKm): Pace? {
             if (limitKmh.isNaN() || limitKmh < HIGHWAY) return null
-            var over = kmh - limitKmh
+            var over = Math.round(kmh - limitKmh).toDouble()
             val whatIf = over < 3
             if (whatIf) {
                 if (over < -15) return null // slowed down for traffic or weather: nothing useful to say
@@ -60,6 +60,26 @@ data class Pace(
                 Math.round(over).toInt(), whatIf, min, fast - base, (fast - base) * s.price,
                 extra, min - extra * s.fuelMin,
             )
+        }
+
+        /**
+         * Seconds of driving to [toKm], staying [over] km/h above the limit (below it when negative) wherever
+         * the limit is a highway's. In town, traffic sets the time, so the route's own time counts.
+         */
+        fun seconds(route: Route, fromKm: Double, toKm: Double, over: Double): Double {
+            var sec = 0.0
+            var i = route.index(fromKm)
+            var a = fromKm
+            while (i < route.pts.size - 1 && a < toKm) {
+                val b = minOf(route.cumKm[i + 1], toKm)
+                val usual = segmentSpeed(route, i)
+                val posted = route.limit[i].let { if (it.isNaN()) usual else it }
+                val v = if (posted >= HIGHWAY) (posted + over).coerceAtLeast(20.0) else usual
+                if (b > a && v > 0) sec += (b - a) / v * 3600
+                a = maxOf(a, b)
+                i++
+            }
+            return sec
         }
 
         private fun segmentSpeed(r: Route, i: Int): Double {

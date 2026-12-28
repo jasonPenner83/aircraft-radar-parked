@@ -84,6 +84,16 @@ class CoreTest {
         assertEquals(p.minutes - 10, p.netMinutes, 1e-9)
     }
 
+    @Test fun drivingTimeFollowsTheLimitOnlyOnHighways() {
+        val r = straight(300.0)
+        assertEquals(3 * 3600.0, Pace.seconds(r, 0.0, r.totalKm, 0.0), 20.0)
+        assertEquals(2.5 * 3600, Pace.seconds(r, 0.0, r.totalKm, 20.0), 20.0)
+        assertEquals(3.75 * 3600, Pace.seconds(r, 0.0, r.totalKm, -20.0), 20.0)
+        assertEquals(3600.0, Pace.seconds(r, 100.0, 200.0, 0.0), 20.0)
+        r.limit.fill(50.0)
+        assertEquals(Pace.seconds(r, 0.0, 300.0, 0.0), Pace.seconds(r, 0.0, 300.0, 20.0), 1e-6)
+    }
+
     @Test fun paceIsQuietInTownAndWhenSlow() {
         assertNull(Pace.of(straight(100.0), 0.0, 60.0, 50.0, 87.0, s))
         assertNull(Pace.of(straight(100.0), 0.0, 70.0, 100.0, 87.0, s))

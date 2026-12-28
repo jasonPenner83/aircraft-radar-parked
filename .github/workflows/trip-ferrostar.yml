@@ -6,7 +6,7 @@ name: Road Trip Ferrostar Test
 on:
   push:
     branches: ["**"]
-    paths: ["trip-ferrostar/**", ".github/workflows/trip-ferrostar.yml"]
+    paths: ["trip-ferrostar/**", "trip/src/**", ".github/workflows/trip-ferrostar.yml"]
   workflow_dispatch:
 
 permissions:

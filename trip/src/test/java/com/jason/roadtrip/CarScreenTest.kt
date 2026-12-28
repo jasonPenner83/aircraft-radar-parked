@@ -28,6 +28,7 @@ import com.jason.roadtrip.render.TileStore
 import com.jason.roadtrip.render.TripRenderer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -59,6 +60,26 @@ class CarScreenTest {
         val f = File("build/shots/$name.png")
         f.parentFile!!.mkdirs()
         f.outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    @Test fun arrivalAtThisSpeedAndAtTheLimit() {
+        TripEngine.wallClock = { 1_700_000_000L }
+        put(60.0, 120.0)
+        val fast = TripEngine.arrivals()!!
+        // The gap is what the pace panel says is saved, less any extra fuel stop.
+        assertEquals(TripEngine.pace!!.netMinutes, (fast.limit - fast.mine) / 60.0, .1)
+        assertTrue(fast.limit > TripEngine.now() + TripEngine.plan!!.stops.sumOf { it.minutes * 60L })
+        val l = TripRenderer.paceLines(TripEngine.pace, TripEngine, TripEngine.plan!!).map { it.first }
+        println("PACE $l")
+        assertTrue(l[1].startsWith("Your speed ")); assertTrue(l[2].startsWith("At the limit "))
+        // Slow for the weather: no advice, but the later arrival still shows.
+        put(60.0, 85.0); shot("slow")
+        assertNull(TripEngine.pace)
+        assertTrue(TripEngine.arrivals()!!.let { it.mine > it.limit })
+        put(60.0, 110.0)
+        assertTrue(TripEngine.arrivals()!!.let { it.mine == it.limit })
+        put(1.0, 60.0)
+        assertNull(TripEngine.arrivals())
     }
 
     @Test fun drawsEveryState() {

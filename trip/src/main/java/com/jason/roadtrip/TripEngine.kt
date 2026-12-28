@@ -1004,6 +1004,28 @@ object TripEngine {
     /** Where today's driving ends: the next night, or the destination. */
     fun dayEnd() = plan?.stops?.firstOrNull { it.night && it.km > kmNow }?.km ?: trip?.route?.totalKm ?: 0.0
 
+    /** When the truck gets there, or to tonight's bed: [mine] at this speed, [limit] at the posted one. */
+    class Arrivals(val mine: Long, val limit: Long, val km: Double)
+
+    /**
+     * Both arrivals with the planned stops in them. The truck is taken to stay as far over or under the limit
+     * as it is now. Null in town, or where the limit isn't known: the speed there says nothing about the trip.
+     */
+    fun arrivals(): Arrivals? {
+        val r = trip?.route ?: return null
+        val p = plan ?: return null
+        val lim = r.limitAt(kmNow)
+        if (!driving || speed.isNaN() || speed < 50 || lim.isNaN() || lim < 80) return null
+        val to = dayEnd()
+        val stops = p.stops.filter { it.km > kmNow && it.km < to }.sumOf { it.minutes * 60L }
+        val over = Math.round(speed - lim).toDouble().coerceAtMost(60.0)
+        val more = pace?.takeIf { !it.whatIf }?.let { it.extraStops * settings.fuelMin * 60L } ?: 0
+        return Arrivals(
+            now() + stops + more + Pace.seconds(r, kmNow, to, over).toLong(),
+            now() + stops + Pace.seconds(r, kmNow, to, 0.0).toLong(), to,
+        )
+    }
+
     fun refreshWx() {
         val id = job
         lastWxTry = now()
