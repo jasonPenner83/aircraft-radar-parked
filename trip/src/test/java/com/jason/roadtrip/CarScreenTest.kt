@@ -54,9 +54,9 @@ class CarScreenTest {
         TripEngine.setForTest(t, Settings(tankL = 87.0), fuel, km, true, t.route.pointAt(km), kmh)
     }
 
-    private fun shot(name: String, w: Int = 800, h: Int = 415, details: Boolean = true, side: CarLayout.Side? = null) {
+    private fun shot(name: String, w: Int = 800, h: Int = 415, details: Boolean = true, side: CarLayout.Side? = null, safe: android.graphics.Rect = MapScreen.safeArea(w, h, null, null), set: CarLayout.() -> Unit = {}) {
         val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        CarLayout(TripRenderer(TileStore(app) {})).also { it.details = details; it.side = side }.draw(Canvas(b), w, h, MapScreen.safeArea(w, h, null, null), TripEngine)
+        CarLayout(TripRenderer(TileStore(app) {})).also { it.details = details; it.side = side; it.set() }.draw(Canvas(b), w, h, safe, TripEngine)
         val f = File("build/shots/$name.png")
         f.parentFile!!.mkdirs()
         f.outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
@@ -144,6 +144,52 @@ class CarScreenTest {
         assertTrue(truck[0] in 380f..700f && truck[1] in 210f..330f)
         assertTrue(ahead[1] < truck[1] - 20 && Math.abs(ahead[0] - truck[0]) < 20)
         TripEngine.wallClock = { System.currentTimeMillis() / 1000 }
+    }
+
+    @Test fun lightByDay() {
+        val seen = List(3) { TripEngine.look.also { TripEngine.nextLook() } }
+        assertEquals(TripEngine.Look.entries, seen)
+        assertEquals(TripEngine.Look.AUTO, TripEngine.look)
+        val b = Bitmap.createBitmap(800, 415, Bitmap.Config.ARGB_8888)
+        put(290.0, 118.0)
+        for (on in listOf(true, false)) {
+            CarLayout(TripRenderer(TileStore(app) {})).also { it.light = on }.draw(Canvas(b), 800, 415, MapScreen.safeArea(800, 415, null, null), TripEngine)
+            assertEquals(on, android.graphics.Color.luminance(b.getPixel(600, 20)) > .5)
+            // The phone draws with the same colours and stays dark.
+            assertTrue(!com.jason.roadtrip.render.Ink.light)
+        }
+        shot("light", details = false) { light = true }
+        shot("light-weather", details = false, side = CarLayout.Side.WEATHER) { light = true }
+        shot("light-stops", details = false, side = CarLayout.Side.STOPS) { light = true }
+        shot("light-details") { light = true }
+        put(60.0, 118.0)
+        shot("light-route", details = false) { light = true; overview = true }
+        TripEngine.setForTest(null, Settings(tankL = 87.0), 87.0, 0.0, false, LatLon(49.9, -97.1), Double.NaN)
+        shot("light-empty") { light = true }
+    }
+
+    /** Android Auto's media card covers the right of the map without making the map itself smaller. */
+    @Test fun fitsBesideTheMediaCard() {
+        fun area(top: Int, right: Int) = android.graphics.Rect(0, top, right, 415)
+        val safe = MapScreen.safeArea(800, 415, area(70, 545), area(0, 545))
+        assertEquals(area(70, 545), safe)
+        // One area can arrive before the other.
+        assertEquals(area(70, 545), MapScreen.safeArea(800, 415, area(70, 728), area(0, 545)))
+        assertEquals(area(70, 728), MapScreen.safeArea(800, 415, area(70, 728), area(0, 800)))
+        put(60.0, 118.0)
+        shot("card", details = false, safe = safe)
+        shot("card-buttons", details = false, safe = safe) { buttonsUp = true }
+        shot("card-stops", details = false, side = CarLayout.Side.STOPS, safe = safe)
+        shot("card-weather", details = false, side = CarLayout.Side.WEATHER, safe = safe) { buttonsUp = true }
+        shot("card-route", details = false, safe = safe) { overview = true }
+        shot("card-details", safe = safe)
+        put(1.7, 52.0)
+        shot("card-town", details = false, safe = safe)
+        put(285.0, 104.0)
+        shot("card-warning", details = false, safe = safe)
+        // Smaller still.
+        put(60.0, 118.0)
+        shot("card-small", details = false, safe = area(70, 400))
     }
 
     @Test fun drawsThePlainMap() {

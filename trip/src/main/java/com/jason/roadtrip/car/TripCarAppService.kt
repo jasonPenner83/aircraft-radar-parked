@@ -3,6 +3,7 @@ package com.jason.roadtrip.car
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import androidx.car.app.CarAppService
 import androidx.car.app.Screen
 import androidx.car.app.Session
@@ -28,7 +29,14 @@ class TripSession : Session() {
         TripEngine.init(carContext)
         listenForFuel()
         runCatching { lifecycle.addObserver(CarNav(carContext)) }
-        return MapScreen(carContext)
+        return MapScreen(carContext).also { map = it }
+    }
+
+    private var map: MapScreen? = null
+
+    /** Day turned to night, or back. */
+    override fun onCarConfigurationChanged(newConfiguration: Configuration) {
+        map?.redrawSoon()
     }
 
     /** Uses the truck's own fuel level if Sync shares it. Without it, fuel is estimated from distance. */

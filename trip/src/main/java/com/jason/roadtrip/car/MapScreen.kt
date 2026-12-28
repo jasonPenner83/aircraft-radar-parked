@@ -44,7 +44,7 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
         if (buttons != buttonKey()) invalidate()
     }
 
-    private fun buttonKey() = "${TripEngine.trip != null} ${TripEngine.driving} ${TripEngine.guide} ${TripEngine.held} ${layout.details} ${layout.side}"
+    private fun buttonKey() = "${TripEngine.trip != null} ${TripEngine.driving} ${TripEngine.guide} ${TripEngine.held} ${layout.details} ${layout.side} ${TripEngine.trackUp} ${TripEngine.look}"
 
     init {
         lifecycle.addObserver(this)
@@ -93,21 +93,15 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
         // Four buttons at most. Before leaving, the weather view can switch between now and on arrival.
         if (has && layout.details && !TripEngine.driving) strip.addAction(Action.Builder().setIcon(icon(R.drawable.ic_cloud))
             .setOnClickListener { toggleWeather(carContext) }.build())
+        else if (has && TripEngine.driving && layout.side == CarLayout.Side.STOPS) strip.addAction(wholeRoute())
+        else if (has && !layout.details && layout.side == CarLayout.Side.WEATHER) strip.addAction(colours())
         else strip.addAction(Action.Builder().setIcon(icon(R.drawable.ic_search))
             .setOnClickListener { screenManager.push(if (TripEngine.trip != null) MenuScreen(carContext) else FindScreen(carContext)) }.build())
 
         val map = ActionStrip.Builder()
             .addAction(Action.Builder().setIcon(icon(R.drawable.ic_plus)).setOnClickListener { zoom(1.0) }.build())
             .addAction(Action.Builder().setIcon(icon(R.drawable.ic_minus)).setOnClickListener { zoom(-1.0) }.build())
-            .addAction(Action.Builder().setIcon(icon(R.drawable.ic_route)).setOnClickListener {
-                // From a moved map, first go back to where it was; after that, swap views.
-                if (!layout.details) {
-                    if (!layout.free) nextView()
-                } else if (TripEngine.closeUp()) layout.wide = !layout.wide && !layout.free
-                else if (layout.free) layout.follow = false else layout.follow = !layout.follow
-                layout.free = false
-                redrawSoon()
-            }.build())
+            .addAction(if (layout.details) swapView() else compass())
             .addAction(Action.PAN)
         return NavigationTemplate.Builder().setActionStrip(strip.build()).setMapActionStrip(map.build()).build()
     }
@@ -129,17 +123,46 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
         invalidate()
     }.build()
 
-    /** Track up, north up, the whole route, and round again. */
-    private fun nextView() {
-        if (layout.overview) {
-            layout.overview = false
-            TripEngine.turnMap(true)
-        } else if (TripEngine.trackUp) TripEngine.turnMap(false)
-        // Parked, the whole route is what shows anyway.
-        else if (TripEngine.driving) layout.overview = true
-        else TripEngine.turnMap(true)
-        toast(if (layout.overview) "Whole route" else if (TripEngine.trackUp) "Track up" else "North up")
-    }
+    /** Swaps north up and track up. The picture is the one in use. From the whole route it goes back to the truck. */
+    private fun compass() = Action.Builder().setIcon(icon(if (TripEngine.trackUp) R.drawable.ic_nav else R.drawable.ic_north)).setOnClickListener {
+        if (layout.overview) layout.overview = false else TripEngine.turnMap(!TripEngine.trackUp)
+        layout.free = false
+        toast(if (TripEngine.trackUp) "Track up" else "North up")
+        redrawSoon()
+        invalidate()
+    }.build()
+
+    /** Auto, light, dark, and round again. The picture is the one in use. */
+    private fun colours() = Action.Builder().setIcon(icon(when (TripEngine.look) {
+        TripEngine.Look.AUTO -> R.drawable.ic_auto
+        TripEngine.Look.LIGHT -> R.drawable.ic_light
+        TripEngine.Look.DARK -> R.drawable.ic_dark
+    })).setOnClickListener {
+        TripEngine.nextLook()
+        toast(when (TripEngine.look) {
+            TripEngine.Look.AUTO -> "Light by day, dark by night"
+            TripEngine.Look.LIGHT -> "Always light"
+            TripEngine.Look.DARK -> "Always dark"
+        })
+    }.build()
+
+    /** The whole route with every stop on it. */
+    private fun wholeRoute() = Action.Builder().setIcon(icon(R.drawable.ic_route)).setOnClickListener {
+        layout.overview = true
+        layout.side = null
+        layout.free = false
+        toast("Whole route")
+        redrawSoon()
+        invalidate()
+    }.build()
+
+    /** In the detailed view: from a moved map back to the route, and after that, closer or wider. */
+    private fun swapView() = Action.Builder().setIcon(icon(R.drawable.ic_route)).setOnClickListener {
+        if (TripEngine.closeUp()) layout.wide = !layout.wide && !layout.free
+        else if (layout.free) layout.follow = false else layout.follow = !layout.follow
+        layout.free = false
+        redrawSoon()
+    }.build()
 
     private fun toast(s: String) = CarToast.makeText(carContext, s, CarToast.LENGTH_SHORT).show()
 
@@ -183,7 +206,7 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
         if (f > 0) zoom(Math.log(f.toDouble()) / Math.log(2.0))
     }
 
-    private fun redrawSoon() {
+    fun redrawSoon() {
         if (queued) return
         queued = true
         main.postDelayed({
@@ -198,6 +221,8 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
         if (!s.isValid || b.width <= 0 || b.height <= 0) return
         val c = runCatching { s.lockHardwareCanvas() }.getOrNull() ?: return
         try {
+            layout.light = TripEngine.look == TripEngine.Look.LIGHT || (TripEngine.look == TripEngine.Look.AUTO && !carContext.isDarkMode)
+            layout.buttonsUp = (visible?.top ?: 0) > b.height * .08
             layout.draw(c, b.width, b.height, safeArea(b.width, b.height, stable, visible), TripEngine)
         } finally {
             runCatching { s.unlockCanvasAndPost(c) }
@@ -208,12 +233,13 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
     companion object {
         /**
          * Where the panels go. The stable area is clear of Android Auto's buttons even when they show,
-         * so nothing jumps as they come and go. Falls back when a head unit reports something unusable.
+         * so nothing jumps as they come and go. With the media card up, the map keeps its full size underneath and
+         * only these areas get narrower, so both count. Falls back when a head unit reports something unusable.
          */
         fun safeArea(w: Int, h: Int, stable: Rect?, visible: Rect?): Rect {
-            for (a in listOf(stable, visible)) {
-                if (a != null && a.width() >= w * .7 && a.height() >= h * .7) return Rect(a)
-            }
+            fun ok(a: Rect?) = a != null && a.width() >= w * .4 && a.height() >= h * .6
+            val both = if (ok(stable) && ok(visible)) Rect(stable).takeIf { it.intersect(visible!!) } else null
+            for (a in listOf(both, stable, visible)) if (ok(a)) return Rect(a)
             return Rect(0, (h * .17).toInt(), (w * .91).toInt(), h)
         }
     }

@@ -10,16 +10,27 @@ import com.jason.roadtrip.core.Sky
 import com.jason.roadtrip.core.StopKind
 
 object Ink {
-    const val BG = 0xFF0E1620.toInt()
-    const val PANEL = 0xF0121C27.toInt()
-    const val LINE = 0xFF2A3947.toInt()
-    const val TEXT = 0xFFF2F6FA.toInt()
-    const val DIM = 0xFFA9B8C6.toInt()
-    const val ROUTE = 0xFF4FB3FF.toInt()
-    const val AMBER = 0xFFFFC24B.toInt()
-    const val RED = 0xFFFF6B5E.toInt()
-    const val GREEN = 0xFF5FD48A.toInt()
-    const val FUEL = 0xFFFFFFFF.toInt()
+    /** Set by the car screen while it draws in the light colours. Everything else is dark. */
+    var light = false
+
+    private fun of(dark: Long, bright: Long) = (if (light) bright else dark).toInt()
+
+    val BG get() = of(0xFF0E1620, 0xFFF3F1EC)
+    val PANEL get() = of(0xF0121C27, 0xF5FFFFFF)
+    val LINE get() = of(0xFF2A3947, 0xFFD5DCE3)
+    val TEXT get() = of(0xFFF2F6FA, 0xFF17212B)
+    val DIM get() = of(0xFFA9B8C6, 0xFF52616F)
+    val ROUTE get() = of(0xFF4FB3FF, 0xFF1A73E8)
+    val AMBER get() = of(0xFFFFC24B, 0xFFB86200)
+    val RED get() = of(0xFFFF6B5E, 0xFFC5221F)
+    val GREEN get() = of(0xFF5FD48A, 0xFF137A3A)
+    /** The edge of the route, and around dots on it. */
+    val EDGE get() = of(0xFF08111A, 0xFF0D3F78)
+    /** The arrow on the truck's dot. */
+    val ARROW get() = of(0xFFFFFFFF, 0xFF0D3F78)
+    val CLOUD get() = of(0xFFB9C5D0, 0xFF7F8F9E)
+    val SNOW get() = of(0xFFFFFFFF, 0xFF4A90C8)
+    val MOON get() = of(0xFFDCE6F0, 0xFF5C6B8A)
 
     fun risk(r: Risk?) = when (r) {
         Risk.SEVERE -> RED
@@ -39,26 +50,26 @@ object Icons {
             Sky.CLEAR -> if (day) sun(c, cx, cy, s * .5f) else moon(c, cx, cy, s * .42f)
             Sky.PARTLY -> {
                 if (day) sun(c, cx + s * .16f, cy - s * .16f, s * .34f) else moon(c, cx + s * .2f, cy - s * .16f, s * .27f)
-                cloud(c, cx - s * .04f, cy + s * .1f, s * .8f, 0xFFD5DEE6.toInt())
+                cloud(c, cx - s * .04f, cy + s * .1f, s * .8f, if (Ink.light) Ink.CLOUD else 0xFFD5DEE6.toInt())
             }
-            Sky.CLOUDY -> cloud(c, cx, cy, s, 0xFFB9C5D0.toInt())
+            Sky.CLOUDY -> cloud(c, cx, cy, s, Ink.CLOUD)
             Sky.FOG -> {
-                cloud(c, cx, cy - s * .14f, s * .85f, 0xFFB9C5D0.toInt())
-                stroke(0xFFB9C5D0.toInt(), s * .07f)
+                cloud(c, cx, cy - s * .14f, s * .85f, Ink.CLOUD)
+                stroke(Ink.CLOUD, s * .07f)
                 for (i in 0..1) c.drawLine(cx - s * .36f, cy + s * (.26f + i * .16f), cx + s * .36f, cy + s * (.26f + i * .16f), p)
             }
             Sky.RAIN, Sky.ICE -> {
-                cloud(c, cx, cy - s * .14f, s * .9f, 0xFFB9C5D0.toInt())
-                stroke(if (sky == Sky.ICE) Ink.RED else 0xFF6EC1FF.toInt(), s * .08f)
+                cloud(c, cx, cy - s * .14f, s * .9f, Ink.CLOUD)
+                stroke(if (sky == Sky.ICE) Ink.RED else if (Ink.light) Ink.SNOW else 0xFF6EC1FF.toInt(), s * .08f)
                 for (i in -1..1) c.drawLine(cx + i * s * .22f + s * .05f, cy + s * .22f, cx + i * s * .22f - s * .04f, cy + s * .44f, p)
             }
             Sky.SNOW -> {
-                cloud(c, cx, cy - s * .14f, s * .9f, 0xFFB9C5D0.toInt())
-                fill(0xFFFFFFFF.toInt())
+                cloud(c, cx, cy - s * .14f, s * .9f, Ink.CLOUD)
+                fill(Ink.SNOW)
                 for (i in -1..1) c.drawCircle(cx + i * s * .24f, cy + s * (if (i == 0) .42f else .29f), s * .07f, p)
             }
             Sky.STORM -> {
-                cloud(c, cx, cy - s * .14f, s * .9f, 0xFFB9C5D0.toInt())
+                cloud(c, cx, cy - s * .14f, s * .9f, Ink.CLOUD)
                 fill(Ink.AMBER)
                 path.reset()
                 path.moveTo(cx + s * .06f, cy + s * .06f)
@@ -98,7 +109,7 @@ object Icons {
     }
 
     private fun moon(c: Canvas, cx: Float, cy: Float, rad: Float) {
-        fill(0xFFDCE6F0.toInt())
+        fill(Ink.MOON)
         path.reset()
         path.addCircle(cx, cy, rad, Path.Direction.CW)
         val cut = Path().apply { addCircle(cx + rad * .5f, cy - rad * .3f, rad * .85f, Path.Direction.CW) }

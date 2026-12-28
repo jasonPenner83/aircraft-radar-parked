@@ -23,6 +23,10 @@ class CarLayout(private val ren: TripRenderer) {
     var side: Side? = null
     /** The map is still swinging round to the heading, so another frame is wanted. */
     var turning = false; private set
+    /** Android Auto's buttons are showing over the top of the map. */
+    var buttonsUp = false
+    /** Light colours, for daytime. */
+    var light = false
     /** Follow the truck closely, or show everything still ahead. */
     var follow = false
     /** Show the whole route even though a turn is close. */
@@ -36,6 +40,16 @@ class CarLayout(private val ren: TripRenderer) {
     private var freeAt = 0L
 
     fun draw(c: Canvas, w: Int, h: Int, safe: Rect, e: TripEngine) {
+        // The phone draws with the same colours on the same thread, and stays dark.
+        Ink.light = light
+        try {
+            paint(c, w, h, safe, e)
+        } finally {
+            Ink.light = false
+        }
+    }
+
+    private fun paint(c: Canvas, w: Int, h: Int, safe: Rect, e: TripEngine) {
         // Sync 3 cuts off a strip on the right, so keep words away from that edge.
         val d = (h / 415f).coerceIn(.8f, 3f)
         ren.dp = d
@@ -51,7 +65,7 @@ class CarLayout(private val ren: TripRenderer) {
                 ren.cam.y = Camera.wy(it.lat)
             }
             ren.map(c, w, h, area)
-            c.drawColor(0x990E1620.toInt())
+            c.drawColor((Ink.BG and 0xFFFFFF) or 0x99000000.toInt())
             if (e.busy != null) ren.message(c, area, e.busy!!, "")
             else if (e.error != null) ren.message(c, area, "Couldn't plan that trip", e.error!!)
             else ren.message(c, area, "No trip planned", "Search here, or plan it in Road Trip on your phone")
@@ -65,7 +79,8 @@ class CarLayout(private val ren: TripRenderer) {
         if (free && guiding && System.currentTimeMillis() - freeAt > 20_000) free = false
 
         // Near a turn the timeline makes room for the map and a bigger turn.
-        val turnH = if (!guiding) 0f else if (close) 74 * d else 56 * d
+        val slim = area.width() - 184 * d < 460 * d
+        val turnH = if (!guiding) 0f else if (slim) 112 * d else if (close) 74 * d else 56 * d
         val bottom = if (close) area.bottom + g else area.bottom - 86 * d
         val timeline = RectF(area.left, area.bottom - 86 * d, area.right, area.bottom)
         val pace = RectF(area.left, area.top, area.left + 176 * d, bottom - g)
@@ -100,34 +115,45 @@ class CarLayout(private val ren: TripRenderer) {
         val guiding = e.guiding
         if (free && e.driving && System.currentTimeMillis() - freeAt > 20_000) free = false
         // As far from the top as from the side. Android Auto's buttons are at the other end of that row.
-        val top = minOf(area.top, area.left)
-        val turn = RectF(area.left, top, area.left + 326 * d, top + 100 * d)
-        val two = e.arrivals() != null
-        val card = RectF(area.left, area.bottom - 74 * d, area.left + (if (two) 398 else 236) * d, area.bottom)
+        // Next to the media card the buttons reach that far, so the turn moves down while they show.
+        val narrow = area.width() < 620 * d
+        val top = if (narrow && buttonsUp) area.top else minOf(area.top, area.left)
+        val turn = RectF(area.left, top, minOf(area.left + 326 * d, area.right), top + 100 * d)
+        // The speed keeps its place, and the arrival takes what's left.
+        val room = (area.width() - if (e.driving) 136 * d + g else 0f) / d
+        val two = e.arrivals() != null && room >= 330
+        val card = RectF(area.left, area.bottom - 74 * d, area.left + (if (two) minOf(398f, room) else minOf(236f, room)) * d, area.bottom)
         // Where nothing covers the map.
-        val list = RectF(maxOf(turn.right + g, area.right - 420 * d), area.top, area.right, card.top - g)
+        val under = if (guiding) turn.bottom + 38 * d else area.top
+        val list = if (narrow) RectF(maxOf(area.left, area.right - 420 * d), under, area.right, area.bottom)
+            else RectF(maxOf(turn.right + g, area.right - 420 * d), area.top, area.right, card.top - g)
+        // In a narrow view a list takes the lower part to itself.
+        val alone = narrow && side != null
         val warned = com.jason.roadtrip.Ahead.entering(e)
-        val open = if (side != null) RectF(area.left, if (guiding) turn.bottom + 32 * d else area.top, list.left, card.top - (if (warned != null) 58 * d else 0f))
+        val open = if (alone) RectF(if (guiding) turn.right else area.left, top, area.right, list.top)
+            else if (narrow && guiding && (overview || !e.driving || !e.trackUp)) RectF(area.left, under, area.right, card.top)
+            else if (side != null) RectF(area.left, if (guiding) turn.bottom + 32 * d else area.top, list.left, card.top - (if (warned != null) 58 * d else 0f))
             else RectF(if (guiding) turn.right else area.left, area.top, area.right, card.top)
         val here = e.here
         if (!free) {
             if (e.driving && !overview && here != null) chase(e, here, open, w, h)
             else {
                 ren.cam.turn = 0f
-                ren.cam.fit(rest(e, t), RectF(open).apply { inset(30 * d, 26 * d) }, w, h, ren.tileSize())
+                ren.cam.fit(rest(e, t), RectF(open).apply { inset(minOf(30 * d, width() / 5), minOf(26 * d, height() / 5)) }, w, h, ren.tileSize())
             }
         }
-        ren.map(c, w, h, RectF(open.left, open.top, area.right, area.bottom))
+        val credit = if (alone) list.top else if (narrow) card.top else area.bottom
+        ren.map(c, w, h, RectF(open.left, open.top, area.right, credit))
         ren.thick = if (e.driving && !overview) 1.6f else 1.1f
         ren.route(c, w, h, e)
         ren.thick = 1f
-        ren.eta(c, card, e)
-        if (e.driving) ren.speed(c, card.right + g, area.bottom, e)
+        if (!alone) ren.eta(c, card, e)
+        if (e.driving && !alone) ren.speed(c, card.right + g, area.bottom, e)
         if (guiding) ren.turnCard(c, turn, e)
         if (side == Side.STOPS) ren.stopList(c, list, e)
         if (side == Side.WEATHER) ren.weatherList(c, list, e)
-        warned?.let { ren.warning(c, area.left, card.top - g, 326 * d, it, e) }
-        if (ren.cam.turn != 0f) ren.compass(c, area.right - 20 * d, area.bottom - 36 * d)
+        if (!alone) warned?.let { ren.warning(c, area.left, card.top - g, 326 * d, it, e) }
+        if (ren.cam.turn != 0f) ren.compass(c, area.right - 20 * d, credit - 36 * d)
         val note = e.busy ?: if (e.wxNow) "Weather right now" else null
         if (note != null) ren.pill(c, open.left + g, if (side != null) open.top + g else area.top, note)
     }

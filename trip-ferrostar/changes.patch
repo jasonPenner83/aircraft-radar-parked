@@ -249,7 +249,7 @@ diff -ruN a/main/java/com/jason/roadtrip/core/Geo.kt b/main/java/com/jason/roadt
 diff -ruN a/main/java/com/jason/roadtrip/render/CarLayout.kt b/main/java/com/jason/roadtrip/render/CarLayout.kt
 --- a/main/java/com/jason/roadtrip/render/CarLayout.kt
 +++ b/main/java/com/jason/roadtrip/render/CarLayout.kt
-@@ -58,7 +58,7 @@
+@@ -72,7 +72,7 @@
              return
          }
          if (!details) return maps(c, w, h, area, g, d, e, t)
@@ -258,7 +258,7 @@ diff -ruN a/main/java/com/jason/roadtrip/render/CarLayout.kt b/main/java/com/jas
          val close = e.closeUp()
          if (!close) wide = false
          // While giving directions, a moved map finds its own way back.
-@@ -92,12 +92,12 @@
+@@ -107,12 +107,12 @@
          ren.pace(c, pace, e)
          if (!close) ren.timeline(c, timeline, e)
          if (guiding) ren.turn(c, turn, e)
@@ -272,11 +272,11 @@ diff -ruN a/main/java/com/jason/roadtrip/render/CarLayout.kt b/main/java/com/jas
 +        val guiding = e.guiding || com.jason.roadtrip.Gmaps.live
          if (free && e.driving && System.currentTimeMillis() - freeAt > 20_000) free = false
          // As far from the top as from the side. Android Auto's buttons are at the other end of that row.
-         val top = minOf(area.top, area.left)
-@@ -128,7 +128,7 @@
+         // Next to the media card the buttons reach that far, so the turn moves down while they show.
+@@ -154,7 +154,7 @@
          if (side == Side.WEATHER) ren.weatherList(c, list, e)
-         warned?.let { ren.warning(c, area.left, card.top - g, 326 * d, it, e) }
-         if (ren.cam.turn != 0f) ren.compass(c, area.right - 20 * d, area.bottom - 36 * d)
+         if (!alone) warned?.let { ren.warning(c, area.left, card.top - g, 326 * d, it, e) }
+         if (ren.cam.turn != 0f) ren.compass(c, area.right - 20 * d, credit - 36 * d)
 -        val note = e.busy ?: if (e.wxNow) "Weather right now" else null
 +        val note = e.busy ?: com.jason.roadtrip.Gmaps.note ?: if (e.wxNow) "Weather right now" else null
          if (note != null) ren.pill(c, open.left + g, if (side != null) open.top + g else area.top, note)
@@ -285,7 +285,7 @@ diff -ruN a/main/java/com/jason/roadtrip/render/CarLayout.kt b/main/java/com/jas
 diff -ruN a/main/java/com/jason/roadtrip/render/TripRenderer.kt b/main/java/com/jason/roadtrip/render/TripRenderer.kt
 --- a/main/java/com/jason/roadtrip/render/TripRenderer.kt
 +++ b/main/java/com/jason/roadtrip/render/TripRenderer.kt
-@@ -525,11 +525,13 @@
+@@ -530,11 +530,13 @@
  
      /** The next turn: how far, how long, at what time, and what to do. */
      fun turn(c: Canvas, box: RectF, e: TripEngine) {
@@ -299,7 +299,7 @@ diff -ruN a/main/java/com/jason/roadtrip/render/TripRenderer.kt b/main/java/com/
          p.style = Paint.Style.FILL
          p.color = if (sec < 40) 0xFF1D5F94.toInt() else 0xF0173A57.toInt()
          c.drawRoundRect(box, 12 * dp, 12 * dp, p)
-@@ -567,6 +569,20 @@
+@@ -572,6 +574,20 @@
          }
      }
  
@@ -320,7 +320,7 @@ diff -ruN a/main/java/com/jason/roadtrip/render/TripRenderer.kt b/main/java/com/
      /** The same on a narrow screen: distance and time on top, the instruction across the full width. */
      private fun tallTurn(c: Canvas, box: RectF, e: TripEngine, t: Trip, n: Turn, after: Turn?, km: Double, sec: Double) {
          val top = box.top + 30 * dp
-@@ -647,6 +663,7 @@
+@@ -652,6 +668,7 @@
  
      /** The next turn on a green card: how far, which way, which road, and what follows right after. */
      fun turnCard(c: Canvas, box: RectF, e: TripEngine) {
@@ -328,7 +328,7 @@ diff -ruN a/main/java/com/jason/roadtrip/render/TripRenderer.kt b/main/java/com/
          val t = e.trip ?: return
          val l = e.turnsAhead()
          val n = l.firstOrNull() ?: return
-@@ -659,6 +676,9 @@
+@@ -664,6 +681,9 @@
              text(15f, 0xFFFFFFFF.toInt(), false)
              c.drawText(wrap("Then ${it.text.replaceFirstChar { x -> x.lowercase() }}", b.width() - 54 * dp, 1)[0], b.left + 44 * dp, b.bottom - 11 * dp, p)
          }
@@ -350,26 +350,3 @@ diff -ruN a/main/res/drawable/ic_launcher.xml b/main/res/drawable/ic_launcher.xm
      <path android:fillColor="#10202E" android:pathData="M52.5,34h3l0.6,9h-4.2zM51.5,50h5l0.8,11h-6.6zM50,68h8l0.8,14h-9.6z" />
      <path android:fillColor="#FFC24B" android:pathData="M74,22m-9,0a9,9 0,1 1,18 0a9,9 0,1 1,-18 0" />
  </vector>
-diff -ruN a/test/java/com/jason/roadtrip/LiveTest.kt b/test/java/com/jason/roadtrip/LiveTest.kt
---- a/test/java/com/jason/roadtrip/LiveTest.kt
-+++ b/test/java/com/jason/roadtrip/LiveTest.kt
-@@ -102,7 +102,6 @@
-             TripEngine.setForTest(t, Settings(), 70.0, km, true, p, kmh, head)
-             draw(nm, true)
-         }
--        draw("live-map-weather", true, CarLayout.Side.WEATHER)
-         assertTrue(r.turns.size > 5)
-         assertTrue(f.pois.any { it.fuel })
-         assertTrue(n > r.pts.size / 3)
-@@ -140,9 +139,9 @@
-         }
-     }
- 
--    private fun draw(name: String, show: Boolean = false, side: CarLayout.Side? = null) {
-+    private fun draw(name: String, show: Boolean = false) {
-         val b = Bitmap.createBitmap(800, 415, Bitmap.Config.ARGB_8888)
--        val lay = CarLayout(TripRenderer(TileStore(app) {})).also { it.side = side }
-+        val lay = CarLayout(TripRenderer(TileStore(app) {}))
-         val safe = MapScreen.safeArea(800, 415, null, null)
-         repeat(12) {
-             lay.draw(Canvas(b), 800, 415, safe, TripEngine)

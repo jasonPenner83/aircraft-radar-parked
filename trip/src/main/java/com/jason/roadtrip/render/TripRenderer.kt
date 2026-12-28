@@ -103,6 +103,9 @@ class TripRenderer(private val tiles: TileStore) {
         colorFilter = ColorMatrixColorFilter(m)
     }
 
+    /** By day the tiles only lose a little colour, so the route still stands out. */
+    private val day = Paint(Paint.FILTER_BITMAP_FLAG).apply { colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(.6f) }) }
+
     fun tileSize() = tile
 
     // ---- map ----
@@ -116,6 +119,7 @@ class TripRenderer(private val tiles: TileStore) {
         val left = cam.x * size - w / 2.0
         val top = cam.y * size - h / 2.0
         val src = Rect()
+        val look = if (Ink.light) day else dark
         // Turned, the view reaches further out, but only the tiles that touch it are wanted.
         val a = Math.toRadians(cam.turn.toDouble())
         val co = kotlin.math.cos(a)
@@ -135,7 +139,7 @@ class TripRenderer(private val tiles: TileStore) {
                 r.set((tx * ts - left).toFloat(), (ty * ts - top).toFloat(), ((tx + 1) * ts - left).toFloat(), ((ty + 1) * ts - top).toFloat())
                 val b = tiles.get(z, wrapped, ty)
                 if (b != null) {
-                    c.drawBitmap(b, null, r, dark)
+                    c.drawBitmap(b, null, r, look)
                     continue
                 }
                 for (up in 1..4) {
@@ -146,7 +150,7 @@ class TripRenderer(private val tiles: TileStore) {
                     val sx = (wrapped and ((1 shl up) - 1)) * f
                     val sy = (ty and ((1 shl up) - 1)) * f
                     src.set(sx, sy, sx + f, sy + f)
-                    c.drawBitmap(q, src, r, dark)
+                    c.drawBitmap(q, src, r, look)
                     break
                 }
             }
@@ -182,14 +186,14 @@ class TripRenderer(private val tiles: TileStore) {
         if (t != null) {
             val from = e.kmNow
             for (x in ways) {
-                line(c, x.route, 0.0, x.route.totalKm, w, h, size, 0xFF08111A.toInt(), 8f)
+                line(c, x.route, 0.0, x.route.totalKm, w, h, size, Ink.EDGE, 8f)
                 line(c, x.route, 0.0, x.route.totalKm, w, h, size, 0xFF9AA8B5.toInt(), 4.5f)
             }
             line(c, t, 0.0, from, w, h, size, 0xFF5A6875.toInt(), 3f)
-            line(c, t, from, t.route.totalKm, w, h, size, 0xFF08111A.toInt(), 8.5f)
+            line(c, t, from, t.route.totalKm, w, h, size, Ink.EDGE, 8.5f)
             // Weather is the line; what the road itself is reported to be like is its edge.
             for (x in rough(e)) line(c, t, max(from, x.from), x.to, w, h, size, Ink.risk(x.risk), 11f)
-            for (x in rough(e)) line(c, t, max(from, x.from), x.to, w, h, size, 0xFF08111A.toInt(), 7.5f)
+            for (x in rough(e)) line(c, t, max(from, x.from), x.to, w, h, size, Ink.EDGE, 7.5f)
             for ((a, b, risk) in bands(e)) line(c, t, a, b, w, h, size, Ink.risk(risk), 5f)
             t.start?.let { if (from < 1) disc(c, sx(it.lon, size, w), sy(it.lat, size, h), 7f, Ink.GREEN, 0xFFFFFFFF.toInt()) }
             for (v in t.vias) {
@@ -215,7 +219,7 @@ class TripRenderer(private val tiles: TileStore) {
             }
             if (e.guiding) e.nextTurn()?.let { n ->
                 val q = t.route.pointAt(n.km)
-                disc(c, sx(q.lon, size, w), sy(q.lat, size, h), 5f, 0xFFFFFFFF.toInt(), Ink.BG)
+                disc(c, sx(q.lon, size, w), sy(q.lat, size, h), 5f, 0xFFFFFFFF.toInt(), Ink.EDGE)
             }
             val x = sx(t.dest.lon, size, w)
             val y = sy(t.dest.lat, size, h)
@@ -245,7 +249,7 @@ class TripRenderer(private val tiles: TileStore) {
             path.lineTo(x + 7 * dp, y - 11 * dp)
             path.close()
             p.style = Paint.Style.FILL
-            p.color = 0xFFFFFFFF.toInt()
+            p.color = Ink.ARROW
             c.drawPath(path, p)
             c.restore()
         }
@@ -338,7 +342,7 @@ class TripRenderer(private val tiles: TileStore) {
             p.color = Ink.risk(q.risk)
             p.strokeWidth = 13 * dp
             c.drawLine(x(max(from, q.from)), y, x(q.to), y, p)
-            p.color = 0xFF08111A.toInt()
+            p.color = Ink.EDGE
             p.strokeWidth = 9 * dp
             c.drawLine(x(max(from, q.from)), y, x(q.to), y, p)
         }
@@ -423,7 +427,7 @@ class TripRenderer(private val tiles: TileStore) {
         }
         if (!limit.isNaN()) {
             val a = Math.toRadians(ang(limit).toDouble())
-            p.color = 0xFFFFFFFF.toInt()
+            p.color = Ink.TEXT
             p.strokeWidth = 3 * dp
             val ca = Math.cos(a).toFloat()
             val sa = Math.sin(a).toFloat()
@@ -448,6 +452,7 @@ class TripRenderer(private val tiles: TileStore) {
     }
 
     companion object {
+        private const val ON_BLUE = 0xFFF2F6FA.toInt()
         private const val GREEN = 0xFF0E7A4E.toInt()
         private const val GREEN_DARK = 0xFF0A5939.toInt()
 
@@ -540,13 +545,13 @@ class TripRenderer(private val tiles: TileStore) {
 
         val x = box.left + box.height()
         val at = "${e.away(sec)} · ${e.time(e.now() + sec.toLong(), t.offsetAt(n.km))}"
-        text(15f, Ink.TEXT, false)
+        text(15f, ON_BLUE, false)
         val atW = p.measureText(at)
         text(if (tall) 27f else 22f, 0xFFFFFFFF.toInt(), true)
         val dist = Turns.distance(km)
         val col = max(atW, p.measureText(dist))
         c.drawText(dist, x, box.top + box.height() * .47f, p)
-        text(15f, Ink.TEXT, false)
+        text(15f, ON_BLUE, false)
         c.drawText(at, x, box.top + box.height() * .83f, p)
 
         val next = ahead.getOrNull(1)?.takeIf { it.km - n.km < .5 }
@@ -562,7 +567,7 @@ class TripRenderer(private val tiles: TileStore) {
             y += step
         }
         if (next != null) {
-            text(14f, Ink.TEXT, false)
+            text(14f, ON_BLUE, false)
             c.drawText(wrap("Then ${next.text.replaceFirstChar { it.lowercase() }}", room, 1)[0], tx, y, p)
         }
     }
@@ -573,7 +578,7 @@ class TripRenderer(private val tiles: TileStore) {
         Icons.turn(c, n.move, box.left + 30 * dp, top, 42 * dp, 0xFFFFFFFF.toInt(), 0xFF173A57.toInt())
         text(28f, 0xFFFFFFFF.toInt(), true)
         c.drawText(Turns.distance(km), box.left + 60 * dp, top + 10 * dp, p)
-        text(17f, Ink.TEXT, false)
+        text(17f, ON_BLUE, false)
         p.textAlign = Paint.Align.RIGHT
         c.drawText("${e.away(sec)} · ${e.time(e.now() + sec.toLong(), t.offsetAt(n.km))}", box.right - 12 * dp, top + 8 * dp, p)
         p.textAlign = Paint.Align.LEFT
@@ -586,7 +591,7 @@ class TripRenderer(private val tiles: TileStore) {
             y += 23 * dp
         }
         if (next != null) {
-            text(15f, Ink.TEXT, false)
+            text(15f, ON_BLUE, false)
             c.drawText(wrap("Then ${next.text.replaceFirstChar { it.lowercase() }}", room, 1)[0], box.left + 12 * dp, y, p)
         }
     }
@@ -689,7 +694,9 @@ class TripRenderer(private val tiles: TileStore) {
         val at = bed?.eta ?: pl.arrival
         val off = t.offsetAt(km)
         val x = box.left + 14 * dp
-        val room = 214 * dp
+        val a = if (box.width() >= 330 * dp) e.arrivals() else null
+        val x2 = box.right - 152 * dp
+        val room = (if (a != null) x2 - 20 * dp else box.right - 8 * dp) - x
         text(25f, if (pl.spare.let { it != null && it < 0 }) Ink.RED else Ink.GREEN, true)
         val left = e.hm((at - if (e.driving) e.now() else pl.startEpoch).coerceAtLeast(0).toDouble())
         c.drawText(left, x, box.top + 29 * dp, p)
@@ -698,8 +705,7 @@ class TripRenderer(private val tiles: TileStore) {
         c.drawText("${(km - e.kmNow).toInt()} km · ${e.time(at, off)}", x, box.top + 50 * dp, p)
         text(12.5f, Ink.DIM, false)
         c.drawText(wrap("to ${bed?.name ?: t.dest.name}", room, 1)[0], x, box.top + 66 * dp, p)
-        val a = e.arrivals() ?: return
-        val x2 = box.left + 246 * dp
+        if (a == null) return
         p.color = Ink.LINE
         c.drawRect(x2 - 14 * dp, box.top + 12 * dp, x2 - 13 * dp, box.bottom - 12 * dp, p)
         for ((i, s) in listOf("Your speed" to a.mine, "At limit" to a.limit).withIndex()) {
@@ -859,6 +865,13 @@ class TripRenderer(private val tiles: TileStore) {
             val s = RectF(b.left + 80 * dp, b.top + 9 * dp, b.right - 10 * dp, b.bottom - 9 * dp)
             p.color = 0xFFFFFFFF.toInt()
             c.drawRoundRect(s, 6 * dp, 6 * dp, p)
+            if (Ink.light) {
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = 2 * dp
+                p.color = Ink.TEXT
+                c.drawRoundRect(s, 6 * dp, 6 * dp, p)
+                p.style = Paint.Style.FILL
+            }
             text(10f, 0xFF101820.toInt(), true)
             c.drawText("MAX", s.centerX(), s.top + 16 * dp, p)
             text(22f, 0xFF101820.toInt(), true)

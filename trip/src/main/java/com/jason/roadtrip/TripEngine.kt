@@ -930,6 +930,18 @@ object TripEngine {
     /** The truck's map turns so the road ahead points up, instead of keeping north there. */
     var trackUp = true; private set
 
+    /** The truck screen's colours. */
+    enum class Look { AUTO, LIGHT, DARK }
+
+    /** AUTO goes along with Android Auto, which goes by day and night. */
+    var look = Look.AUTO; private set
+
+    fun nextLook() {
+        look = Look.entries[(look.ordinal + 1) % Look.entries.size]
+        save()
+        changed()
+    }
+
     fun turnMap(on: Boolean) {
         trackUp = on
         save()
@@ -1134,7 +1146,7 @@ object TripEngine {
             .putString("live", JSONObject().put("driving", driving).put("km", kmNow)
                 .put("fuel", if (fuelL.isNaN()) -1.0 else fuelL).put("since", sinceBreakSec).put("at", now())
                 .put("gained", gainedSec).put("burned", burnedL)
-                .put("guide", guide.name).put("trackUp", trackUp).put("start", startPct).put("truckAt", truckAt).put("setAt", fuelSetAt).put("begun", begun).toString())
+                .put("guide", guide.name).put("trackUp", trackUp).put("look", look.name).put("start", startPct).put("truckAt", truckAt).put("setAt", fuelSetAt).put("begun", begun).toString())
             .apply()
         if (light) return
         keep()
@@ -1187,6 +1199,7 @@ object TripEngine {
             l.getDouble("fuel").let { if (it >= 0) fuelL = it * grown }
             startPct = l.optDouble("start", 100.0)
             guide = Guide.entries.firstOrNull { it.name == l.optString("guide") } ?: Guide.VOICE
+            look = Look.entries.firstOrNull { it.name == l.optString("look") } ?: Look.AUTO
             trackUp = l.optBoolean("trackUp", true)
             truckAt = l.optLong("truckAt")
             fuelSetAt = l.optLong("setAt")

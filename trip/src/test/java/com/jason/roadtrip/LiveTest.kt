@@ -102,7 +102,8 @@ class LiveTest {
             TripEngine.setForTest(t, Settings(), 70.0, km, true, p, kmh, head)
             draw(nm, true)
         }
-        draw("live-map-weather", true, CarLayout.Side.WEATHER)
+        draw("live-map-weather", true, CarLayout.Side.WEATHER) { light = true }
+        draw("live-map-light", true, safe = android.graphics.Rect(0, 70, 545, 415)) { light = true }
         assertTrue(r.turns.size > 5)
         assertTrue(f.pois.any { it.fuel })
         assertTrue(n > r.pts.size / 3)
@@ -140,10 +141,9 @@ class LiveTest {
         }
     }
 
-    private fun draw(name: String, show: Boolean = false, side: CarLayout.Side? = null) {
+    private fun draw(name: String, show: Boolean = false, side: CarLayout.Side? = null, safe: android.graphics.Rect = MapScreen.safeArea(800, 415, null, null), set: CarLayout.() -> Unit = {}) {
         val b = Bitmap.createBitmap(800, 415, Bitmap.Config.ARGB_8888)
-        val lay = CarLayout(TripRenderer(TileStore(app) {})).also { it.side = side }
-        val safe = MapScreen.safeArea(800, 415, null, null)
+        val lay = CarLayout(TripRenderer(TileStore(app) {})).also { it.side = side; it.set() }
         repeat(12) {
             lay.draw(Canvas(b), 800, 415, safe, TripEngine)
             Thread.sleep(700)

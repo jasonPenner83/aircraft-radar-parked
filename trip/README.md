@@ -30,8 +30,10 @@ It's a Car App Library app in the navigation category, so unlike the parked apps
 - **Truck screen**: laid out like Google Maps, with a full map, the next turn on a green card at the top left, and the time left,
   arrival, speed and limit along the bottom. The Stops button lists every stop
   with its arrival at the current speed and at the limit. The cloud button lists the weather at the stops and any warning areas, and the gauge
-  button beside it opens the weather timeline and the pace panel. A warning also shows by itself from 30 km before it starts. The route button goes round
-  track up, north up and the whole route; on a map that turns, the names printed on it turn too.
+  button beside it opens the weather timeline and the pace panel. A warning also shows by itself from 30 km before it starts. The compass button swaps
+  track up and north up; on a map that turns, the names printed on it turn too. The whole route is a button in the Stops list,
+  and light, dark or automatic colours are a button in the weather list. Next to Android
+  Auto's media card everything moves into the part that shows.
 - **Pace meter**: speed against the posted limit, and what the extra speed buys over the rest of the
   drive: minutes saved, fuel cost, and whether it forces another fuel stop.
 - **Reminders** for fuel, breaks and bad weather ahead pop up over whatever is on the car screen.
