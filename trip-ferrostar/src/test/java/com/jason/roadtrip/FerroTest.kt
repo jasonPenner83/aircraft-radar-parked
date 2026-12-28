@@ -83,6 +83,8 @@ class FerroTest {
             latitude = p.lat; longitude = p.lon; speed = (kmh / 3.6).toFloat(); accuracy = acc.toFloat(); this.bearing = bearing.toFloat()
             elapsedRealtimeNanos = 20_000_000_000_000_000L + tick * 1_000_000_000L
         })
+        // Let a new route's answer land here. Left waiting, it would hold up the tests after this one.
+        while (TripEngine.busy != null) { org.robolectric.shadows.ShadowLooper.idleMainLooper(); Thread.sleep(1) }
     }
 
     private class Said(val km: Double, val text: String)

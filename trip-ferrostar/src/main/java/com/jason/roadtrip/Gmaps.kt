@@ -228,7 +228,7 @@ object Gmaps {
         net.execute {
             val way = runCatching { pick(Ways.sort(find(at, end)), left) }.onFailure { Log.w(TAG, "other ways: ${it.message}") }.getOrNull() ?: return@execute
             main.post {
-                if (live && TripEngine.trip === t) {
+                if (live && TripEngine.trip?.route === t.route) {
                     apartSince = 0
                     TripEngine.goBy(way.through)
                 }

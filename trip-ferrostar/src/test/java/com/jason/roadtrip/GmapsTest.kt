@@ -63,7 +63,7 @@ class GmapsTest {
     private fun settle(done: () -> Boolean) {
         val end = System.currentTimeMillis() + 8000
         while (!done() && System.currentTimeMillis() < end) { ShadowLooper.idleMainLooper(); Thread.sleep(10) }
-        assertTrue("timed out", done())
+        assertTrue("timed out: ${TripEngine.busy} ${TripEngine.error} ${Gmaps.note} ${TripEngine.trip?.route?.totalKm} live ${Gmaps.live}", done())
     }
 
     @Test fun readsWhatMapsWrites() {
