@@ -16,11 +16,26 @@ own map screens too, but they'd replace all of that.
 The phone's **Directions** button switches between Ferrostar and Road Trip's own directions, also during a drive.
 Trips it can't follow (the backup route service answered, or Ferrostar failed) get Road Trip's own, and the button says so.
 
+## Following Google Maps
+
+**Directions, Follow Google Maps** makes Google Maps the navigator. This app then gives no directions and never tells
+Android Auto that it's navigating, so Maps keeps going. It reads the notification Maps shows during a drive (`Gmaps.kt`),
+after the driver allows notification access, and uses it for:
+
+- the next turn on the car screen, in Maps' own words and with Maps' own arrow;
+- arrival, stop and weather times, scaled to Maps' time for the road, traffic included;
+- the route line. The notification has the distance left but not the route. When that disagrees with this app's route for
+  90 seconds, it looks for another way of that length, and says so on the map when it can't find one.
+
+The notification isn't a documented format and has changed before. **Directions, What Google Maps is sharing** shows the
+exact text and what was understood. The tests use made-up notifications in the forms other projects have reported; a real
+one hasn't been seen yet, nor whether Maps keeps it up while Android Auto is connected.
+
 ## How it's built
 
 `prepare.sh` copies `trip/src` to `build/shared` and applies `changes.patch`; `src/` holds what's new, mostly
 `Ferro.kt`. If `trip/` changes and the patch no longer fits, `prepare.sh` stops: fix the copy and make the patch again with
-`diff -ruN`.
+`makepatch.sh`.
 
     ./prepare.sh
     ../gradlew -p . assembleRelease
