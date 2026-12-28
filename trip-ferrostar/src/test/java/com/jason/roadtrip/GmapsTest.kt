@@ -148,9 +148,8 @@ class GmapsTest {
         assertNull(Gmaps.note)
         // Nothing that long: say so, leave the route alone, and don't keep asking.
         repeat(6) { tick += 60; say(north.totalKm * .6) }
-        Thread.sleep(200); ShadowLooper.idleMainLooper()
+        settle { Gmaps.note == "Google Maps is taking another way" }
         assertSame(north, TripEngine.trip!!.route)
-        assertEquals("Google Maps is taking another way", Gmaps.note)
         assertTrue("$looks", looks <= 2)
     }
 
