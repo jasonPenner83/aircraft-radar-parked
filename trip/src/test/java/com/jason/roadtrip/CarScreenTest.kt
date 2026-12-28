@@ -168,6 +168,29 @@ class CarScreenTest {
         shot("light-empty") { light = true }
     }
 
+    @Test fun everyThemeIsReadable() {
+        fun lum(c: Long): Double = listOf(16 to .2126, 8 to .7152, 0 to .0722).sumOf { (sh, w) ->
+            val v = (c shr sh and 0xFF) / 255.0
+            w * if (v <= .03928) v / 12.92 else Math.pow((v + .055) / 1.055, 2.4)
+        }
+        fun contrast(a: Long, b: Long) = (maxOf(lum(a), lum(b)) + .05) / (minOf(lum(a), lum(b)) + .05)
+        for (t in com.jason.roadtrip.render.Theme.entries) {
+            val k = t.colours
+            if (k != null) {
+                for ((x, y) in listOf(k.text to k.panel, k.dim to k.panel, k.amber to k.panel, k.red to k.panel, k.green to k.panel, k.route to k.bg,
+                    k.onCard to k.card, k.onCard to k.cardEnd, k.onCardDim to k.card, k.onCardDim to k.cardEnd, k.onThen to k.then))
+                    assertTrue("${t.label} ${x.toString(16)} on ${y.toString(16)}: ${contrast(x, y)}", contrast(x, y) >= 3.5)
+            }
+            put(290.0, 118.0)
+            shot("theme-${t.name}", details = false, side = CarLayout.Side.WEATHER) { theme = t }
+            put(60.0, 118.0)
+            shot("theme-${t.name}-card", details = false, safe = android.graphics.Rect(0, 70, 545, 415)) { theme = t }
+            shot("theme-${t.name}-details") { theme = t }
+            assertEquals(com.jason.roadtrip.render.Theme.STANDARD, com.jason.roadtrip.render.Ink.theme)
+        }
+        assertEquals(6, (com.jason.roadtrip.car.ThemeScreen(TestCarContext.createCarContext(app)).onGetTemplate() as ListTemplate).singleList!!.items.size)
+    }
+
     /** Android Auto's media card covers the right of the map without making the map itself smaller. */
     @Test fun fitsBesideTheMediaCard() {
         fun area(top: Int, right: Int) = android.graphics.Rect(0, top, right, 415)

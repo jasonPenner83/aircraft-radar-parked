@@ -224,7 +224,7 @@ diff -ruN a/main/java/com/jason/roadtrip/Updater.java b/main/java/com/jason/road
 diff -ruN a/main/java/com/jason/roadtrip/car/MapScreen.kt b/main/java/com/jason/roadtrip/car/MapScreen.kt
 --- a/main/java/com/jason/roadtrip/car/MapScreen.kt
 +++ b/main/java/com/jason/roadtrip/car/MapScreen.kt
-@@ -79,7 +79,7 @@
+@@ -80,7 +80,7 @@
                  if (layout.side == CarLayout.Side.WEATHER) strip.addAction(details(R.drawable.ic_pace))
              }
              val talking = TripEngine.guide == Guide.VOICE && !TripEngine.held
@@ -249,7 +249,7 @@ diff -ruN a/main/java/com/jason/roadtrip/core/Geo.kt b/main/java/com/jason/roadt
 diff -ruN a/main/java/com/jason/roadtrip/render/CarLayout.kt b/main/java/com/jason/roadtrip/render/CarLayout.kt
 --- a/main/java/com/jason/roadtrip/render/CarLayout.kt
 +++ b/main/java/com/jason/roadtrip/render/CarLayout.kt
-@@ -72,7 +72,7 @@
+@@ -75,7 +75,7 @@
              return
          }
          if (!details) return maps(c, w, h, area, g, d, e, t)
@@ -258,7 +258,7 @@ diff -ruN a/main/java/com/jason/roadtrip/render/CarLayout.kt b/main/java/com/jas
          val close = e.closeUp()
          if (!close) wide = false
          // While giving directions, a moved map finds its own way back.
-@@ -107,12 +107,12 @@
+@@ -110,12 +110,12 @@
          ren.pace(c, pace, e)
          if (!close) ren.timeline(c, timeline, e)
          if (guiding) ren.turn(c, turn, e)
@@ -273,7 +273,7 @@ diff -ruN a/main/java/com/jason/roadtrip/render/CarLayout.kt b/main/java/com/jas
          if (free && e.driving && System.currentTimeMillis() - freeAt > 20_000) free = false
          // As far from the top as from the side. Android Auto's buttons are at the other end of that row.
          // Next to the media card the buttons reach that far, so the turn moves down while they show.
-@@ -154,7 +154,7 @@
+@@ -157,7 +157,7 @@
          if (side == Side.WEATHER) ren.weatherList(c, list, e)
          if (!alone) warned?.let { ren.warning(c, area.left, card.top - g, 326 * d, it, e) }
          if (ren.cam.turn != 0f) ren.compass(c, area.right - 20 * d, credit - 36 * d)
@@ -285,7 +285,7 @@ diff -ruN a/main/java/com/jason/roadtrip/render/CarLayout.kt b/main/java/com/jas
 diff -ruN a/main/java/com/jason/roadtrip/render/TripRenderer.kt b/main/java/com/jason/roadtrip/render/TripRenderer.kt
 --- a/main/java/com/jason/roadtrip/render/TripRenderer.kt
 +++ b/main/java/com/jason/roadtrip/render/TripRenderer.kt
-@@ -530,11 +530,13 @@
+@@ -542,11 +542,13 @@
  
      /** The next turn: how far, how long, at what time, and what to do. */
      fun turn(c: Canvas, box: RectF, e: TripEngine) {
@@ -296,10 +296,10 @@ diff -ruN a/main/java/com/jason/roadtrip/render/TripRenderer.kt b/main/java/com/
          val km = n.km - e.kmNow
          val sec = e.untilTurn(n.km)
 +        lanes(c, box, n)
-         p.style = Paint.Style.FILL
-         p.color = if (sec < 40) 0xFF1D5F94.toInt() else 0xF0173A57.toInt()
-         c.drawRoundRect(box, 12 * dp, 12 * dp, p)
-@@ -572,6 +574,20 @@
+         val bar = if (sec < 40) Ink.BAR_SOON else Ink.BAR
+         fill(c, box, bar, if (Ink.theme == Theme.STANDARD) bar else Ink.CARD_END)
+         if (box.width() < 460 * dp) return tallTurn(c, box, e, t, n, ahead.getOrNull(1), km, sec)
+@@ -583,6 +585,20 @@
          }
      }
  
@@ -320,7 +320,7 @@ diff -ruN a/main/java/com/jason/roadtrip/render/TripRenderer.kt b/main/java/com/
      /** The same on a narrow screen: distance and time on top, the instruction across the full width. */
      private fun tallTurn(c: Canvas, box: RectF, e: TripEngine, t: Trip, n: Turn, after: Turn?, km: Double, sec: Double) {
          val top = box.top + 30 * dp
-@@ -652,6 +668,7 @@
+@@ -663,6 +679,7 @@
  
      /** The next turn on a green card: how far, which way, which road, and what follows right after. */
      fun turnCard(c: Canvas, box: RectF, e: TripEngine) {
@@ -328,15 +328,15 @@ diff -ruN a/main/java/com/jason/roadtrip/render/TripRenderer.kt b/main/java/com/
          val t = e.trip ?: return
          val l = e.turnsAhead()
          val n = l.firstOrNull() ?: return
-@@ -664,6 +681,9 @@
-             text(15f, 0xFFFFFFFF.toInt(), false)
+@@ -675,6 +692,9 @@
+             text(15f, Ink.ON_THEN, false)
              c.drawText(wrap("Then ${it.text.replaceFirstChar { x -> x.lowercase() }}", b.width() - 54 * dp, 1)[0], b.left + 44 * dp, b.bottom - 11 * dp, p)
          }
 +        val lanesAt = RectF(box.left, box.top, box.left, box.bottom + (if (l.getOrNull(1)?.let { it.km - n.km < .5 } == true) 32 * dp else 0f))
 +        lanesAt.right = lanesAt.left + 8 * dp + 36 * dp * com.jason.roadtrip.Ferro.lanes().size
 +        lanes(c, lanesAt, n)
-         fill(c, box, GREEN)
-         Icons.turn(c, n.move, box.left + 36 * dp, box.top + 36 * dp, 50 * dp, 0xFFFFFFFF.toInt(), GREEN)
+         fill(c, box, Ink.CARD, Ink.CARD_END)
+         Icons.turn(c, n.move, box.left + 36 * dp, box.top + 36 * dp, 50 * dp, Ink.ON_CARD, Ink.CARD)
          val x = box.left + 72 * dp
 diff -ruN a/main/res/drawable/ic_launcher.xml b/main/res/drawable/ic_launcher.xml
 --- a/main/res/drawable/ic_launcher.xml

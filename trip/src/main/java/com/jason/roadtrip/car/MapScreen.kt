@@ -22,6 +22,7 @@ import com.jason.roadtrip.Guide
 import com.jason.roadtrip.R
 import com.jason.roadtrip.TripEngine
 import com.jason.roadtrip.render.CarLayout
+import com.jason.roadtrip.render.Theme
 import com.jason.roadtrip.render.TileStore
 import com.jason.roadtrip.render.TripRenderer
 
@@ -141,6 +142,10 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
         TripEngine.Look.LIGHT -> R.drawable.ic_light
         TripEngine.Look.DARK -> R.drawable.ic_dark
     })).setOnClickListener {
+        if (TripEngine.theme != Theme.STANDARD) {
+            toast("${TripEngine.theme.label} is always dark")
+            return@setOnClickListener
+        }
         TripEngine.nextLook()
         toast(when (TripEngine.look) {
             TripEngine.Look.AUTO -> "Light by day, dark by night"
@@ -224,6 +229,7 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
         if (!s.isValid || b.width <= 0 || b.height <= 0) return
         val c = runCatching { s.lockHardwareCanvas() }.getOrNull() ?: return
         try {
+            layout.theme = TripEngine.theme
             layout.light = TripEngine.look == TripEngine.Look.LIGHT || (TripEngine.look == TripEngine.Look.AUTO && !carContext.isDarkMode)
             layout.buttonsUp = (visible?.top ?: 0) > b.height * .08
             layout.draw(c, b.width, b.height, safeArea(b.width, b.height, stable, visible), TripEngine)

@@ -27,6 +27,7 @@ class CarLayout(private val ren: TripRenderer) {
     var buttonsUp = false
     /** Light colours, for daytime. */
     var light = false
+    var theme = Theme.STANDARD
     /** Follow the truck closely, or show everything still ahead. */
     var follow = false
     /** Show the whole route even though a turn is close. */
@@ -42,10 +43,12 @@ class CarLayout(private val ren: TripRenderer) {
     fun draw(c: Canvas, w: Int, h: Int, safe: Rect, e: TripEngine) {
         // The phone draws with the same colours on the same thread, and stays dark.
         Ink.light = light
+        Ink.theme = theme
         try {
             paint(c, w, h, safe, e)
         } finally {
             Ink.light = false
+            Ink.theme = Theme.STANDARD
         }
     }
 

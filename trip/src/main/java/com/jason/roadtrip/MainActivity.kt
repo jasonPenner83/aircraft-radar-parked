@@ -887,6 +887,13 @@ class MainActivity : Activity() {
             }
         }
         fun n(d: Double) = if (d == Math.floor(d)) d.toInt().toString() else d.toString()
+        val looks = com.jason.roadtrip.render.Theme.entries
+        box.addView(button("Truck screen theme: ${TripEngine.theme.label}", false) {
+            AlertDialog.Builder(this).setTitle("Truck screen theme").setItems(looks.map { "${it.label}\n${it.detail}" }.toTypedArray()) { _, w ->
+                TripEngine.wear(looks[w])
+                toast("The truck screen now wears ${looks[w].label}")
+            }.show()
+        })
         val tank = field("Tank size (L)", n(s.tankL))
         val per = field("Highway fuel use at 100 km/h (L/100 km)", n(s.per100))
         val res = field("Refuel before the tank drops below (%)", n(s.reservePct))

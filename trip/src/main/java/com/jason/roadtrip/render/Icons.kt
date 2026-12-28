@@ -12,25 +12,39 @@ import com.jason.roadtrip.core.StopKind
 object Ink {
     /** Set by the car screen while it draws in the light colours. Everything else is dark. */
     var light = false
+    /** Set by the car screen while it draws. A theme's colours go before light and dark. */
+    var theme = Theme.STANDARD
 
-    private fun of(dark: Long, bright: Long) = (if (light) bright else dark).toInt()
+    private inline fun of(dark: Long, bright: Long, themed: Palette.() -> Long) =
+        (theme.colours?.themed() ?: if (light) bright else dark).toInt()
 
-    val BG get() = of(0xFF0E1620, 0xFFF3F1EC)
-    val PANEL get() = of(0xF0121C27, 0xF5FFFFFF)
-    val LINE get() = of(0xFF2A3947, 0xFFD5DCE3)
-    val TEXT get() = of(0xFFF2F6FA, 0xFF17212B)
-    val DIM get() = of(0xFFA9B8C6, 0xFF52616F)
-    val ROUTE get() = of(0xFF4FB3FF, 0xFF1A73E8)
-    val AMBER get() = of(0xFFFFC24B, 0xFFB86200)
-    val RED get() = of(0xFFFF6B5E, 0xFFC5221F)
-    val GREEN get() = of(0xFF5FD48A, 0xFF137A3A)
+    val BG get() = of(0xFF0E1620, 0xFFF3F1EC) { bg }
+    val PANEL get() = of(0xF0121C27, 0xF5FFFFFF) { panel }
+    val LINE get() = of(0xFF2A3947, 0xFFD5DCE3) { line }
+    val TEXT get() = of(0xFFF2F6FA, 0xFF17212B) { text }
+    val DIM get() = of(0xFFA9B8C6, 0xFF52616F) { dim }
+    val ROUTE get() = of(0xFF4FB3FF, 0xFF1A73E8) { route }
+    val AMBER get() = of(0xFFFFC24B, 0xFFB86200) { amber }
+    val RED get() = of(0xFFFF6B5E, 0xFFC5221F) { red }
+    val GREEN get() = of(0xFF5FD48A, 0xFF137A3A) { green }
     /** The edge of the route, and around dots on it. */
-    val EDGE get() = of(0xFF08111A, 0xFF0D3F78)
+    val EDGE get() = of(0xFF08111A, 0xFF0D3F78) { edge }
     /** The arrow on the truck's dot. */
-    val ARROW get() = of(0xFFFFFFFF, 0xFF0D3F78)
-    val CLOUD get() = of(0xFFB9C5D0, 0xFF7F8F9E)
-    val SNOW get() = of(0xFFFFFFFF, 0xFF4A90C8)
-    val MOON get() = of(0xFFDCE6F0, 0xFF5C6B8A)
+    val ARROW get() = of(0xFFFFFFFF, 0xFF0D3F78) { 0xFFFFFFFF }
+    val CLOUD get() = of(0xFFB9C5D0, 0xFF7F8F9E) { 0xFFB9C5D0 }
+    val SNOW get() = of(0xFFFFFFFF, 0xFF4A90C8) { 0xFFFFFFFF }
+    val MOON get() = of(0xFFDCE6F0, 0xFF5C6B8A) { 0xFFDCE6F0 }
+    /** The turn card, the strip under it, and the words on them. */
+    val CARD get() = of(0xFF0E7A4E, 0xFF0E7A4E) { card }
+    val CARD_END get() = of(0xFF0E7A4E, 0xFF0E7A4E) { cardEnd }
+    val THEN get() = of(0xFF0A5939, 0xFF0A5939) { then }
+    val ON_CARD get() = of(0xFFFFFFFF, 0xFFFFFFFF) { onCard }
+    val ON_CARD_DIM get() = of(0xFFD3F0E1, 0xFFD3F0E1) { onCardDim }
+    val ON_THEN get() = of(0xFFFFFFFF, 0xFFFFFFFF) { onThen }
+    /** The turn above the detailed view. */
+    val BAR get() = of(0xF0173A57, 0xF0173A57) { card }
+    val BAR_SOON get() = of(0xFF1D5F94, 0xFF1D5F94) { card }
+    val ON_BAR get() = of(0xFFF2F6FA, 0xFFF2F6FA) { onCardDim }
 
     fun risk(r: Risk?) = when (r) {
         Risk.SEVERE -> RED
@@ -50,7 +64,7 @@ object Icons {
             Sky.CLEAR -> if (day) sun(c, cx, cy, s * .5f) else moon(c, cx, cy, s * .42f)
             Sky.PARTLY -> {
                 if (day) sun(c, cx + s * .16f, cy - s * .16f, s * .34f) else moon(c, cx + s * .2f, cy - s * .16f, s * .27f)
-                cloud(c, cx - s * .04f, cy + s * .1f, s * .8f, if (Ink.light) Ink.CLOUD else 0xFFD5DEE6.toInt())
+                cloud(c, cx - s * .04f, cy + s * .1f, s * .8f, if (Ink.light && Ink.theme == Theme.STANDARD) Ink.CLOUD else 0xFFD5DEE6.toInt())
             }
             Sky.CLOUDY -> cloud(c, cx, cy, s, Ink.CLOUD)
             Sky.FOG -> {
@@ -60,7 +74,7 @@ object Icons {
             }
             Sky.RAIN, Sky.ICE -> {
                 cloud(c, cx, cy - s * .14f, s * .9f, Ink.CLOUD)
-                stroke(if (sky == Sky.ICE) Ink.RED else if (Ink.light) Ink.SNOW else 0xFF6EC1FF.toInt(), s * .08f)
+                stroke(if (sky == Sky.ICE) Ink.RED else if (Ink.light && Ink.theme == Theme.STANDARD) Ink.SNOW else 0xFF6EC1FF.toInt(), s * .08f)
                 for (i in -1..1) c.drawLine(cx + i * s * .22f + s * .05f, cy + s * .22f, cx + i * s * .22f - s * .04f, cy + s * .44f, p)
             }
             Sky.SNOW -> {

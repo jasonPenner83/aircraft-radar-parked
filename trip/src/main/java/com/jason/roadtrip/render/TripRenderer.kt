@@ -8,6 +8,8 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.LinearGradient
+import android.graphics.Shader
 import com.jason.roadtrip.Trip
 import com.jason.roadtrip.TripEngine
 import com.jason.roadtrip.core.Itinerary
@@ -86,8 +88,8 @@ class TripRenderer(private val tiles: TileStore) {
     private val tile get() = 256f * max(1f, dp * .9f)
 
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val bold = Typeface.create("sans-serif-medium", Typeface.BOLD)
-    private val plain = Typeface.create("sans-serif", Typeface.NORMAL)
+    private val bold = Theme.entries.map { Typeface.create(it.colours?.strong ?: "sans-serif-medium", Typeface.BOLD) }
+    private val plain = Theme.entries.map { Typeface.create(it.colours?.plain ?: "sans-serif", Typeface.NORMAL) }
     private val r = RectF()
     private val path = Path()
 
@@ -106,6 +108,19 @@ class TripRenderer(private val tiles: TileStore) {
     /** By day the tiles only lose a little colour, so the route still stands out. */
     private val day = Paint(Paint.FILTER_BITMAP_FLAG).apply { colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(.6f) }) }
 
+    /** Runs the map from a theme's dark colour, for open land, to its bright one, for words and roads. */
+    private val tinted = Theme.entries.map { t ->
+        val k = t.colours ?: return@map dark
+        fun row(shift: Int): FloatArray {
+            val lo = (k.mapLo shr shift and 0xFF).toFloat()
+            val hi = (k.mapHi shr shift and 0xFF).toFloat()
+            // Land on these tiles is about 95% bright.
+            val f = (hi - lo) / .95f / 255f
+            return floatArrayOf(-.3f * f, -.59f * f, -.11f * f, 0f, lo + f * .95f * 255)
+        }
+        Paint(Paint.FILTER_BITMAP_FLAG).apply { colorFilter = ColorMatrixColorFilter(ColorMatrix(row(16) + row(8) + row(0) + floatArrayOf(0f, 0f, 0f, 1f, 0f))) }
+    }
+
     fun tileSize() = tile
 
     // ---- map ----
@@ -119,7 +134,7 @@ class TripRenderer(private val tiles: TileStore) {
         val left = cam.x * size - w / 2.0
         val top = cam.y * size - h / 2.0
         val src = Rect()
-        val look = if (Ink.light) day else dark
+        val look = if (Ink.theme != Theme.STANDARD) tinted[Ink.theme.ordinal] else if (Ink.light) day else dark
         // Turned, the view reaches further out, but only the tiles that touch it are wanted.
         val a = Math.toRadians(cam.turn.toDouble())
         val co = kotlin.math.cos(a)
@@ -452,9 +467,6 @@ class TripRenderer(private val tiles: TileStore) {
     }
 
     companion object {
-        private const val ON_BLUE = 0xFFF2F6FA.toInt()
-        private const val GREEN = 0xFF0E7A4E.toInt()
-        private const val GREEN_DARK = 0xFF0A5939.toInt()
 
         private fun rough(e: TripEngine) = e.trip?.report?.roads?.filter { it.risk != Risk.OK && it.to > e.kmNow }?.sortedBy { it.risk } ?: emptyList()
         private fun shut(e: TripEngine) = rough(e).filter { it.closed }
@@ -535,29 +547,28 @@ class TripRenderer(private val tiles: TileStore) {
         val n = ahead.firstOrNull() ?: return
         val km = n.km - e.kmNow
         val sec = e.untilTurn(n.km)
-        p.style = Paint.Style.FILL
-        p.color = if (sec < 40) 0xFF1D5F94.toInt() else 0xF0173A57.toInt()
-        c.drawRoundRect(box, 12 * dp, 12 * dp, p)
+        val bar = if (sec < 40) Ink.BAR_SOON else Ink.BAR
+        fill(c, box, bar, if (Ink.theme == Theme.STANDARD) bar else Ink.CARD_END)
         if (box.width() < 460 * dp) return tallTurn(c, box, e, t, n, ahead.getOrNull(1), km, sec)
         val tall = box.height() >= 64 * dp
         val s = box.height() * .68f
-        Icons.turn(c, n.move, box.left + box.height() * .5f, box.centerY(), s, 0xFFFFFFFF.toInt(), 0xFF173A57.toInt())
+        Icons.turn(c, n.move, box.left + box.height() * .5f, box.centerY(), s, Ink.ON_CARD, Ink.BAR)
 
         val x = box.left + box.height()
         val at = "${e.away(sec)} · ${e.time(e.now() + sec.toLong(), t.offsetAt(n.km))}"
-        text(15f, ON_BLUE, false)
+        text(15f, Ink.ON_BAR, false)
         val atW = p.measureText(at)
-        text(if (tall) 27f else 22f, 0xFFFFFFFF.toInt(), true)
+        text(if (tall) 27f else 22f, Ink.ON_CARD, true)
         val dist = Turns.distance(km)
         val col = max(atW, p.measureText(dist))
         c.drawText(dist, x, box.top + box.height() * .47f, p)
-        text(15f, ON_BLUE, false)
+        text(15f, Ink.ON_BAR, false)
         c.drawText(at, x, box.top + box.height() * .83f, p)
 
         val next = ahead.getOrNull(1)?.takeIf { it.km - n.km < .5 }
         val tx = x + col + 16 * dp
         val room = box.right - 10 * dp - tx
-        text(18f, 0xFFFFFFFF.toInt(), true)
+        text(18f, Ink.ON_CARD, true)
         val lines = wrap(n.text, room, if (next != null && !tall) 1 else 2)
         val step = 21 * dp
         val rows = lines.size + if (next != null) 1 else 0
@@ -567,7 +578,7 @@ class TripRenderer(private val tiles: TileStore) {
             y += step
         }
         if (next != null) {
-            text(14f, ON_BLUE, false)
+            text(14f, Ink.ON_BAR, false)
             c.drawText(wrap("Then ${next.text.replaceFirstChar { it.lowercase() }}", room, 1)[0], tx, y, p)
         }
     }
@@ -575,23 +586,23 @@ class TripRenderer(private val tiles: TileStore) {
     /** The same on a narrow screen: distance and time on top, the instruction across the full width. */
     private fun tallTurn(c: Canvas, box: RectF, e: TripEngine, t: Trip, n: Turn, after: Turn?, km: Double, sec: Double) {
         val top = box.top + 30 * dp
-        Icons.turn(c, n.move, box.left + 30 * dp, top, 42 * dp, 0xFFFFFFFF.toInt(), 0xFF173A57.toInt())
-        text(28f, 0xFFFFFFFF.toInt(), true)
+        Icons.turn(c, n.move, box.left + 30 * dp, top, 42 * dp, Ink.ON_CARD, Ink.BAR)
+        text(28f, Ink.ON_CARD, true)
         c.drawText(Turns.distance(km), box.left + 60 * dp, top + 10 * dp, p)
-        text(17f, ON_BLUE, false)
+        text(17f, Ink.ON_BAR, false)
         p.textAlign = Paint.Align.RIGHT
         c.drawText("${e.away(sec)} · ${e.time(e.now() + sec.toLong(), t.offsetAt(n.km))}", box.right - 12 * dp, top + 8 * dp, p)
         p.textAlign = Paint.Align.LEFT
         val next = after?.takeIf { it.km - n.km < .5 }
         val room = box.width() - 24 * dp
-        text(18f, 0xFFFFFFFF.toInt(), true)
+        text(18f, Ink.ON_CARD, true)
         var y = box.top + 76 * dp
         for (l in wrap(n.text, room, if (next != null) 1 else 2)) {
             c.drawText(l, box.left + 12 * dp, y, p)
             y += 23 * dp
         }
         if (next != null) {
-            text(15f, ON_BLUE, false)
+            text(15f, Ink.ON_BAR, false)
             c.drawText(wrap("Then ${next.text.replaceFirstChar { it.lowercase() }}", room, 1)[0], box.left + 12 * dp, y, p)
         }
     }
@@ -659,24 +670,24 @@ class TripRenderer(private val tiles: TileStore) {
         val sec = e.untilTurn(n.km)
         l.getOrNull(1)?.takeIf { it.km - n.km < .5 }?.let {
             val b = RectF(box.left, box.bottom - 14 * dp, box.right, box.bottom + 32 * dp)
-            fill(c, b, GREEN_DARK)
-            Icons.turn(c, it.move, b.left + 24 * dp, b.bottom - 16 * dp, 22 * dp, 0xFFFFFFFF.toInt(), GREEN_DARK)
-            text(15f, 0xFFFFFFFF.toInt(), false)
+            fill(c, b, Ink.THEN)
+            Icons.turn(c, it.move, b.left + 24 * dp, b.bottom - 16 * dp, 22 * dp, Ink.ON_THEN, Ink.THEN)
+            text(15f, Ink.ON_THEN, false)
             c.drawText(wrap("Then ${it.text.replaceFirstChar { x -> x.lowercase() }}", b.width() - 54 * dp, 1)[0], b.left + 44 * dp, b.bottom - 11 * dp, p)
         }
-        fill(c, box, GREEN)
-        Icons.turn(c, n.move, box.left + 36 * dp, box.top + 36 * dp, 50 * dp, 0xFFFFFFFF.toInt(), GREEN)
+        fill(c, box, Ink.CARD, Ink.CARD_END)
+        Icons.turn(c, n.move, box.left + 36 * dp, box.top + 36 * dp, 50 * dp, Ink.ON_CARD, Ink.CARD)
         val x = box.left + 72 * dp
-        text(29f, 0xFFFFFFFF.toInt(), true)
+        text(29f, Ink.ON_CARD, true)
         val dist = Turns.distance(km)
         c.drawText(dist, x, box.top + 32 * dp, p)
         val used = p.measureText(dist)
-        text(14f, 0xFFD3F0E1.toInt(), false)
+        text(14f, Ink.ON_CARD_DIM, false)
         fitText("${e.away(sec)} · ${e.time(e.now() + sec.toLong(), t.offsetAt(n.km))}", box.right - 10 * dp - x - used - 12 * dp)
         p.textAlign = Paint.Align.RIGHT
         c.drawText("${e.away(sec)} · ${e.time(e.now() + sec.toLong(), t.offsetAt(n.km))}", box.right - 10 * dp, box.top + 30 * dp, p)
         p.textAlign = Paint.Align.LEFT
-        text(18f, 0xFFFFFFFF.toInt(), true)
+        text(18f, Ink.ON_CARD, true)
         var y = box.top + 58 * dp
         for (s in wrap(n.text, box.right - 10 * dp - x, 2)) {
             c.drawText(s, x, y, p)
@@ -714,7 +725,9 @@ class TripRenderer(private val tiles: TileStore) {
             c.drawText(s.first, x2, y, p)
             text(15f, Ink.TEXT, true)
             // The day is on the arrival beside it.
-            c.drawText(short(e.time(s.second, off)), x2 + 70 * dp, y, p)
+            p.textAlign = Paint.Align.RIGHT
+            c.drawText(short(e.time(s.second, off)), box.right - 14 * dp, y, p)
+            p.textAlign = Paint.Align.LEFT
         }
     }
 
@@ -865,7 +878,7 @@ class TripRenderer(private val tiles: TileStore) {
             val s = RectF(b.left + 80 * dp, b.top + 9 * dp, b.right - 10 * dp, b.bottom - 9 * dp)
             p.color = 0xFFFFFFFF.toInt()
             c.drawRoundRect(s, 6 * dp, 6 * dp, p)
-            if (Ink.light) {
+            if (Ink.light && Ink.theme == Theme.STANDARD) {
                 p.style = Paint.Style.STROKE
                 p.strokeWidth = 2 * dp
                 p.color = Ink.TEXT
@@ -880,10 +893,53 @@ class TripRenderer(private val tiles: TileStore) {
         p.textAlign = Paint.Align.LEFT
     }
 
-    private fun fill(c: Canvas, b: RectF, color: Int) {
+    /** A card, in the theme's shape. [end] is the colour it runs to on the right. */
+    private fun fill(c: Canvas, b: RectF, color: Int, end: Int = color) {
+        val k = Ink.theme.colours
         p.style = Paint.Style.FILL
         p.color = color
-        c.drawRoundRect(b, 12 * dp, 12 * dp, p)
+        if (end != color) p.shader = LinearGradient(b.left, b.top, b.right, b.bottom, color, end, Shader.TileMode.CLAMP)
+        outline(b, k?.shape ?: Shape.ROUND)
+        c.drawPath(path, p)
+        p.shader = null
+        if (k == null) return
+        val trim = k.trim[Math.floorMod((b.left + b.top * 3).toInt() / 40, k.trim.size)].toInt()
+        val lit = color == Ink.CARD || color == Ink.THEN
+        if (k.shape == Shape.LCARS) {
+            // A bar down the side, with an elbow over the top of a tall one. The turn is a solid block of colour already.
+            if (lit) return
+            p.color = trim
+            c.save()
+            c.clipPath(path)
+            c.drawRect(b.left, b.top, b.left + 7 * dp, b.bottom, p)
+            if (b.height() > 100 * dp) c.drawRect(b.left, b.top, b.right, b.top + 4 * dp, p)
+            c.restore()
+            return
+        }
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = (if (k.shape == Shape.ROUND) 1.5f else 1.2f) * dp
+        p.color = trim
+        if (!lit || k.shape == Shape.SQUARE) c.drawPath(path, p)
+        p.style = Paint.Style.FILL
+    }
+
+    private fun outline(b: RectF, shape: Shape) {
+        path.reset()
+        when (shape) {
+            Shape.ROUND -> path.addRoundRect(b, 12 * dp, 12 * dp, Path.Direction.CW)
+            Shape.SQUARE -> path.addRoundRect(b, 2 * dp, 2 * dp, Path.Direction.CW)
+            // Round on the outside, square on the inside.
+            Shape.LCARS -> (min(b.height() / 2, 20 * dp)).let { path.addRoundRect(b, floatArrayOf(it, it, 4 * dp, 4 * dp, 4 * dp, 4 * dp, it, it), Path.Direction.CW) }
+            Shape.CUT -> {
+                val n = 14 * dp
+                path.moveTo(b.left, b.top)
+                path.lineTo(b.right, b.top)
+                path.lineTo(b.right, b.bottom - n)
+                path.lineTo(b.right - n, b.bottom)
+                path.lineTo(b.left, b.bottom)
+                path.close()
+            }
+        }
     }
 
     fun message(c: Canvas, box: RectF, title: String, body: String) {
@@ -908,16 +964,15 @@ class TripRenderer(private val tiles: TileStore) {
     }
 
     private fun panel(c: Canvas, box: RectF) {
-        p.style = Paint.Style.FILL
-        p.color = Ink.PANEL
-        c.drawRoundRect(box, 12 * dp, 12 * dp, p)
+        fill(c, box, Ink.PANEL)
     }
 
     private fun text(sp: Float, color: Int, strong: Boolean) {
         p.style = Paint.Style.FILL
         p.textSize = sp * dp
         p.color = color
-        p.typeface = if (strong) bold else plain
+        p.typeface = (if (strong) bold else plain)[Ink.theme.ordinal]
+        p.textScaleX = Ink.theme.colours?.squeeze ?: 1f
     }
 
     private fun fitText(s: String, room: Float) {

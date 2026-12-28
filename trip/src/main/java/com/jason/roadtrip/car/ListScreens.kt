@@ -7,6 +7,7 @@ import androidx.car.app.CarToast
 import androidx.car.app.Screen
 import androidx.car.app.model.Action
 import androidx.car.app.model.ActionStrip
+import androidx.car.app.model.CarIcon
 import androidx.car.app.model.ItemList
 import androidx.car.app.model.ListTemplate
 import androidx.car.app.model.Row
@@ -20,6 +21,8 @@ import com.jason.roadtrip.core.LatLon
 import com.jason.roadtrip.core.StopKind
 import com.jason.roadtrip.net.Place
 import com.jason.roadtrip.net.Search
+import com.jason.roadtrip.render.Theme
+import androidx.core.graphics.drawable.IconCompat
 import java.util.concurrent.Executors
 
 /** What's coming up, in order. Tapping a stop (or the destination) opens it in Google Maps. */
@@ -75,7 +78,23 @@ class MenuScreen(ctx: CarContext) : Screen(ctx) {
         }
         list.addItem(Row.Builder().setTitle("New destination").setImage(icon(R.drawable.ic_search), Row.IMAGE_TYPE_ICON).setBrowsable(true)
             .setOnClickListener { screenManager.push(FindScreen(carContext)) }.build())
-        return ListTemplate.Builder().setTitle("Add a stop").setHeaderAction(Action.BACK).setSingleList(list.build()).build()
+        return ListTemplate.Builder().setTitle("Add a stop").setHeaderAction(Action.BACK)
+            .setActionStrip(ActionStrip.Builder().addAction(Action.Builder().setTitle("Theme")
+                .setOnClickListener { screenManager.push(ThemeScreen(carContext)) }.build()).build())
+            .setSingleList(list.build()).build()
+    }
+}
+
+/** Looks for this screen. Tapping one puts it on and goes back to the map. */
+class ThemeScreen(ctx: CarContext) : Screen(ctx) {
+    override fun onGetTemplate(): Template {
+        val list = ItemList.Builder()
+        for (t in Theme.entries.take(6)) list.addItem(Row.Builder().setTitle(if (t == TripEngine.theme) "${t.label} (on now)" else t.label).addText(t.detail)
+            .setImage(CarIcon.Builder(IconCompat.createWithBitmap(t.swatch())).build(), Row.IMAGE_TYPE_LARGE).setOnClickListener {
+                TripEngine.wear(t)
+                screenManager.popToRoot()
+            }.build())
+        return ListTemplate.Builder().setTitle("Theme").setHeaderAction(Action.BACK).setSingleList(list.build()).build()
     }
 }
 

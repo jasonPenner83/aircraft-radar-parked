@@ -113,6 +113,7 @@ class LiveTest {
             draw(nm, true)
         }
         draw("live-map-weather", true, CarLayout.Side.WEATHER) { light = true }
+        for (k in listOf(com.jason.roadtrip.render.Theme.LCARS, com.jason.roadtrip.render.Theme.VICE, com.jason.roadtrip.render.Theme.COCKPIT)) draw("live-theme-${k.name}", true) { theme = k }
         draw("live-map-light", true, safe = android.graphics.Rect(0, 70, 545, 415)) { light = true }
         assertTrue(r.turns.size > 5)
         assertTrue(f.pois.any { it.fuel })
