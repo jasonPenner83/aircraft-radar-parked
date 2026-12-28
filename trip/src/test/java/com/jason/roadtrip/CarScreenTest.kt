@@ -87,6 +87,11 @@ class CarScreenTest {
         put(1.7, 52.0); shot("map-turn", details = false)
         put(61.6, 108.0); shot("map-then", details = false)
         put(60.0, 118.0); shot("map-wide", 1280, 720, false)
+        // Arriving after midnight, when the times carry a day.
+        val night = now / 86400 * 86400 + 86400 + 4 * 3600
+        TripEngine.wallClock = { night }
+        put(60.0, 118.0); shot("map-late", details = false)
+        TripEngine.wallClock = { System.currentTimeMillis() / 1000 }
         // Heading west, the truck sits to the right with the road ahead of it in view.
         val r = Fake.trip(now).route
         put(30.0, 100.0)

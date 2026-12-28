@@ -675,7 +675,8 @@ class TripRenderer(private val tiles: TileStore) {
             text(13f, Ink.DIM, false)
             c.drawText(s.first, x2, y, p)
             text(15f, Ink.TEXT, true)
-            c.drawText(e.time(s.second, off), x2 + 70 * dp, y, p)
+            // The day is on the arrival beside it.
+            c.drawText(short(e.time(s.second, off)), x2 + 70 * dp, y, p)
         }
     }
 
