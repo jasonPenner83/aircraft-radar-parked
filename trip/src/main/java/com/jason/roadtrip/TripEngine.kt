@@ -1042,6 +1042,15 @@ object TripEngine {
     /** The arrival bar shows the next stop instead of where the day ends. */
     var barNext = false; private set
 
+    /** On long stretches the truck's gauge cluster also shows the next stop and warnings. */
+    var clusterInfo = true; private set
+
+    fun showOnCluster(on: Boolean) {
+        clusterInfo = on
+        save()
+        changed()
+    }
+
     fun swapBar() {
         barNext = !barNext
         save()
@@ -1315,7 +1324,7 @@ object TripEngine {
             .putString("live", JSONObject().put("driving", driving).put("km", kmNow)
                 .put("fuel", if (fuelL.isNaN()) -1.0 else fuelL).put("since", sinceBreakSec).put("at", now())
                 .put("gained", gainedSec).put("kept", if (kept.isNaN()) JSONObject.NULL else kept).put("burned", burnedL)
-                .put("guide", guide.name).put("trackUp", trackUp).put("look", look.name).put("theme", theme.name).put("barNext", barNext).put("start", startPct).put("truckAt", truckAt).put("setAt", fuelSetAt).put("begun", begun).toString())
+                .put("guide", guide.name).put("trackUp", trackUp).put("look", look.name).put("theme", theme.name).put("barNext", barNext).put("cluster", clusterInfo).put("start", startPct).put("truckAt", truckAt).put("setAt", fuelSetAt).put("begun", begun).toString())
             .apply()
         if (light) return
         keep()
@@ -1370,6 +1379,7 @@ object TripEngine {
             startPct = l.optDouble("start", 100.0)
             guide = Guide.entries.firstOrNull { it.name == l.optString("guide") } ?: Guide.VOICE
             barNext = l.optBoolean("barNext")
+            clusterInfo = l.optBoolean("cluster", true)
             theme = com.jason.roadtrip.render.Theme.entries.firstOrNull { it.name == l.optString("theme") } ?: com.jason.roadtrip.render.Theme.STANDARD
             look = Look.entries.firstOrNull { it.name == l.optString("look") } ?: Look.AUTO
             trackUp = l.optBoolean("trackUp", true)

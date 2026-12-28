@@ -34,6 +34,9 @@ It's a Car App Library app in the navigation category, so unlike the parked apps
   track up and north up; on a map that turns, the names printed on it turn too. The whole route is a button in the Stops list,
   and light, dark or automatic colours are a button in the weather list. Next to Android
   Auto's media card everything moves into the part that shows.
+- **Gauge cluster**: a truck that shows Android Auto's next turn between the gauges also gets the next stop with its arrival
+  time, and warnings (snow, closed roads), eight seconds at a time in place of the street name. Only while this app gives the
+  directions and the next turn is over 10 km away. Settings on the phone turns it off.
 - **Search around a stop**: looks for a place by name around any stop or town, such as every A&W in a city, and puts the one that adds
   the least driving first. In the truck, earlier searches and common names can be tapped, since the keyboard only opens while parked.
 - **Themes** for the truck screen: standard, LCARS, Vice, glass cockpit, Cyber and Aurora. Pick one under Settings on the phone, or with the

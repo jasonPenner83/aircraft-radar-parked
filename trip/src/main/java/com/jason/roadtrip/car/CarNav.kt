@@ -61,7 +61,7 @@ class CarNav(ctx: CarContext) : DefaultLifecycleObserver {
     }
 
     companion object {
-        /** The next turn and the destination, in the library's own terms. */
+        /** The next turn (or a [Cluster.line] in its place) and the destination, in the library's own terms. */
         fun trip(): Trip? {
             val e = TripEngine
             val t = e.trip ?: return null
@@ -71,7 +71,12 @@ class CarNav(ctx: CarContext) : DefaultLifecycleObserver {
                 DateTimeWithZone.create(at * 1000, t.offsetAt(there, at), t.zoneAt(there)?.let { Zones.short(it, at) }?.ifEmpty { null } ?: TimeZone.getDefault().id),
             ).setRemainingTimeSeconds(sec.toLong().coerceAtLeast(0)).build()
             val b = Trip.Builder()
-            e.nextTurn()?.let { n ->
+            val extra = Cluster.line(e)
+            if (extra != null) {
+                val sec = e.untilTurn(extra.km)
+                b.addStep(Step.Builder(extra.text).setRoad(extra.text).setManeuver(Maneuver.Builder(Maneuver.TYPE_STRAIGHT).build()).build(),
+                    estimate((extra.km - e.kmNow).coerceAtLeast(0.0), sec, e.now() + sec.toLong(), extra.km))
+            } else e.nextTurn()?.let { n ->
                 val sec = e.untilTurn(n.km)
                 val step = Step.Builder(n.text).setManeuver(Maneuver.Builder(type(n.move)).build())
                 if (n.road.isNotEmpty()) step.setRoad(n.road)
