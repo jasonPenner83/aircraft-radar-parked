@@ -28,6 +28,7 @@ import com.jason.roadtrip.render.TileStore
 import com.jason.roadtrip.render.TripRenderer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -251,8 +252,15 @@ class CarScreenTest {
                 elapsedRealtimeNanos = 110_000_000_000_000_000L + sec * 1_000_000_000L
             })
         }
-        go(80.0, 20); assertNull(TripEngine.barTimes())
-        go(118.0, 300)
+        go(80.0, 8); assertNull(TripEngine.barTimes())
+        assertTrue(TripEngine.findingPace())
+        shot("one-eta-finding", details = false)
+        // Limits missing for a moment don't start it over.
+        val known = r.limit.copyOf()
+        r.limit.fill(Double.NaN); go(80.0, 3); known.copyInto(r.limit)
+        go(80.0, 10); assertNotNull(TripEngine.barTimes())
+        assertFalse(TripEngine.findingPace())
+        go(118.0, 600)
         assertEquals(8.0, TripEngine.kept, 1.0)
         val before = TripEngine.barTimes()!!
         // Slowing for a town and speeding up again: the arrival only moves by the time that cost.

@@ -1104,8 +1104,13 @@ object TripEngine {
 
     private fun paced() = driving && !kept.isNaN() && !trustPlan()
 
+    /** On the highway, but not long enough yet to know the pace. */
+    fun findingPace() = driving && kept.isNaN() && !trustPlan() && (trip?.route?.limitAt(kmNow) ?: Double.NaN) >= 80
+
     private fun hold(r: Route, kmh: Double, dt: Double) {
         val lim = r.limitAt(kmNow)
+        // A short stretch without a known limit says nothing about the pace.
+        if (lim.isNaN() && kmh >= 50 && dt in 0.0..30.0) return
         if (kmh.isNaN() || lim.isNaN() || lim < 80 || kmh < 50 || dt !in 0.0..30.0) {
             steadyAt = Double.NaN
             return
@@ -1117,7 +1122,8 @@ object TripEngine {
         }
         steadyFor += dt
         steadyAt += (kmh - steadyAt) * (1 - exp(-dt / 20))
-        if (steadyFor < 45) return
+        // The first one shows soon. After that a new speed has to last.
+        if (steadyFor < (if (kept.isNaN()) 12 else 45)) return
         val over = (kmh - lim).coerceAtMost(60.0)
         kept = if (kept.isNaN()) over else kept + (over - kept) * (1 - exp(-dt / 120))
     }
@@ -1129,7 +1135,7 @@ object TripEngine {
     fun secTo(km: Double): Double {
         val r = trip?.route ?: return 0.0
         val d = (km - kmNow).coerceAtLeast(0.0)
-        val usual = if (paced()) Pace.seconds(r, kmNow, km, kept) else r.secAt(km) - r.secAt(kmNow)
+        val usual = if (paced()) Pace.seconds(r, kmNow, km, Math.round(kept).toDouble()) else r.secAt(km) - r.secAt(kmNow)
         if (speed.isNaN() || speed < 25) return usual
         val own = d / speed * 3600
         val w = (1 - d / 3).coerceIn(0.0, 1.0)
@@ -1308,7 +1314,7 @@ object TripEngine {
         prefs.edit()
             .putString("live", JSONObject().put("driving", driving).put("km", kmNow)
                 .put("fuel", if (fuelL.isNaN()) -1.0 else fuelL).put("since", sinceBreakSec).put("at", now())
-                .put("gained", gainedSec).put("burned", burnedL)
+                .put("gained", gainedSec).put("kept", if (kept.isNaN()) JSONObject.NULL else kept).put("burned", burnedL)
                 .put("guide", guide.name).put("trackUp", trackUp).put("look", look.name).put("theme", theme.name).put("barNext", barNext).put("start", startPct).put("truckAt", truckAt).put("setAt", fuelSetAt).put("begun", begun).toString())
             .apply()
         if (light) return
@@ -1377,6 +1383,8 @@ object TripEngine {
                 sinceBreakSec = l.getDouble("since")
                 gainedSec = l.optDouble("gained", 0.0)
                 burnedL = l.optDouble("burned", 0.0)
+                // Still going after an update or a restart.
+                if (driving && age < 1800) kept = l.optDouble("kept", Double.NaN)
             }
             begun = l.optBoolean("begun", driving || kmNow >= 1)
         }

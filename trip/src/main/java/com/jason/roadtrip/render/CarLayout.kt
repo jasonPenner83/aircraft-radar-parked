@@ -128,7 +128,7 @@ class CarLayout(private val ren: TripRenderer) {
         val turn = RectF(area.left, top, minOf(area.left + 326 * d, area.right), top + 100 * d)
         // The speed keeps its place, and the arrival takes what's left.
         val room = (area.width() - if (e.driving) 136 * d + g else 0f) / d
-        val two = e.barTimes() != null && room >= 330
+        val two = (e.barTimes() != null || e.findingPace()) && room >= 330
         val card = RectF(area.left, area.bottom - 74 * d, area.left + (if (two) minOf(398f, room) else minOf(236f, room)) * d, area.bottom)
         // Where nothing covers the map.
         val under = if (guiding) turn.bottom + 38 * d else area.top

@@ -713,7 +713,8 @@ class TripRenderer(private val tiles: TileStore) {
         val x = box.left + 14 * dp
         val a = if (box.width() >= 330 * dp) e.barTimes() else null
         val x2 = box.right - 152 * dp
-        val room = (if (a != null) x2 - 20 * dp else box.right - 8 * dp) - x
+        val finding = a == null && box.width() >= 330 * dp && e.findingPace()
+        val room = (if (a != null || finding) x2 - 20 * dp else box.right - 8 * dp) - x
         text(25f, if (pl.spare.let { it != null && it < 0 }) Ink.RED else Ink.GREEN, true)
         val left = e.hm((at - if (e.driving) e.now() else pl.startEpoch).coerceAtLeast(0).toDouble())
         c.drawText(left, x, box.top + 29 * dp, p)
@@ -722,9 +723,15 @@ class TripRenderer(private val tiles: TileStore) {
         c.drawText("${(km - e.kmNow).toInt()} km · ${e.timeAt(at, km)}", x, box.top + 50 * dp, p)
         text(12.5f, Ink.DIM, false)
         c.drawText(wrap("${if (next != null) "next: " else "to "}${bed?.name ?: t.dest.name}", room, 1)[0], x, box.top + 66 * dp, p)
-        if (a == null) return
+        if (a == null && !finding) return
         p.color = Ink.LINE
         c.drawRect(x2 - 14 * dp, box.top + 12 * dp, x2 - 13 * dp, box.bottom - 12 * dp, p)
+        if (a == null) {
+            text(13f, Ink.DIM, false)
+            c.drawText("Working out", x2, box.top + 33 * dp, p)
+            c.drawText("your pace", x2, box.top + 51 * dp, p)
+            return
+        }
         val (much, than) = limitText(a, e)
         text(17f, if (a.mine < a.limit - 30) Ink.AMBER else Ink.TEXT, true)
         fitText(much, box.right - 10 * dp - x2)
