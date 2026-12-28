@@ -801,7 +801,7 @@ class CarScreenTest {
         assertTrue(s.first.road.toString(), s.first.road.toString().let { it.startsWith(if (stop.fuel) "Fuel " else "Stop ") && it.length <= 26 && (it.contains("AM") || it.contains("PM")) })
         assertEquals(stop.km - 250.0, s.second.remainingDistance!!.displayDistance, 1.0)
         assertEquals(androidx.car.app.navigation.model.Maneuver.TYPE_STRAIGHT, s.first.maneuver!!.type)
-        assertTrue(seen.any { it.first.road.toString().startsWith("Snow") })
+        assertTrue(seen.any { it.first.road.toString() == "Blowing snow risk in" })
         // Close to the turn there's nothing but the turn.
         for (sec in 0L until 80) for (km in listOf(390.5, 395.0, 399.5)) assertEquals("Grant Road", at(km, sec).first.road.toString())
         TripEngine.showOnCluster(false)
