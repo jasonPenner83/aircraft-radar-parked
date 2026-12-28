@@ -227,7 +227,7 @@ class CarScreenTest {
         assertTrue(TripEngine.timeAt(base, 60.0).endsWith(" MB"))
         assertEquals(k.home, Whereabouts.lines(TripEngine).first { it.name == "Home time" }.value)
         assertEquals("Saskatchewan time, UTC−6", Whereabouts.lines(TripEngine).first { it.name == "Time zone" }.value)
-        shot("zone-sk", details = false); shot("zone-sk-info", details = false, side = CarLayout.Side.INFO)
+        shot("zone-sk", details = false); shot("zone-sk-stops", details = false, side = CarLayout.Side.STOPS); shot("zone-sk-info", details = false, side = CarLayout.Side.INFO)
         shot("zone-sk-card", details = false, safe = android.graphics.Rect(0, 70, 545, 415)); shot("zone-sk-wide", 1280, 720, false)
         TripEngine.setHome("America/Regina"); assertNull(TripEngine.clocks()); TripEngine.setHome("America/Winnipeg")
         TripEngine.wallClock = { System.currentTimeMillis() / 1000 }

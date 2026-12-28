@@ -271,10 +271,10 @@ diff -ruN a/main/java/com/jason/roadtrip/render/CarLayout.kt b/main/java/com/jas
          if (free && e.driving && System.currentTimeMillis() - freeAt > 20_000) free = false
          // As far from the top as from the side. Android Auto's buttons are at the other end of that row.
          // Next to the media card the buttons reach that far, so the turn moves down while they show.
-@@ -170,7 +170,7 @@
+@@ -172,7 +172,7 @@
          if (side == Side.INFO) ren.info(c, list, e)
          if (!alone) warned?.let { ren.warning(c, area.left, card.top - g, 326 * d, it, e) }
-         if (ren.cam.turn != 0f) ren.compass(c, area.right - 20 * d, credit - (if (clocks != null && beside) 86 * d else 36 * d))
+         if (ren.cam.turn != 0f) ren.compass(c, creditX - 20 * d, credit - 36 * d)
 -        val note = e.busy ?: if (e.wxNow) "Weather right now" else null
 +        val note = e.busy ?: com.jason.roadtrip.Gmaps.note ?: if (e.wxNow) "Weather right now" else null
          if (note != null) ren.pill(c, open.left + g, if (side != null) open.top + g else area.top, note)

@@ -926,10 +926,10 @@ class TripRenderer(private val tiles: TileStore) {
 
     /** The time here and at home, while they differ. Its bottom right corner is at [right], [bottom]. */
     fun clocks(c: Canvas, right: Float, bottom: Float, k: TripEngine.Clocks) {
-        val b = RectF(right - CLOCKS * dp, bottom - 50 * dp, right, bottom)
+        val b = RectF(right - CLOCKS * dp, bottom - 74 * dp, right, bottom)
         fill(c, b, Ink.PANEL)
         for ((i, s) in listOf("Here" to k.here, "Home" to k.home).withIndex()) {
-            val y = b.top + (20 + 21 * i) * dp
+            val y = b.top + (31 + 25 * i) * dp
             text(12.5f, Ink.DIM, false)
             c.drawText(s.first, b.left + 12 * dp, y, p)
             text(15f, Ink.TEXT, true)
