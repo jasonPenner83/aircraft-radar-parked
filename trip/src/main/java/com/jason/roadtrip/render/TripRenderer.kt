@@ -40,6 +40,8 @@ class Camera {
     var x = 0.27
     var y = 0.34
     var zoom = 4.0
+    /** How far the map is turned clockwise around the middle of the view, in degrees. Only the car screen turns it. */
+    var turn = 0f
 
     fun size(tile: Float) = 2.0.pow(zoom) * tile
 
@@ -114,9 +116,21 @@ class TripRenderer(private val tiles: TileStore) {
         val left = cam.x * size - w / 2.0
         val top = cam.y * size - h / 2.0
         val src = Rect()
-        for (ty in floor(top / ts).toInt()..floor((top + h) / ts).toInt()) {
+        // Turned, the view reaches further out, but only the tiles that touch it are wanted.
+        val a = Math.toRadians(cam.turn.toDouble())
+        val co = kotlin.math.cos(a)
+        val si = kotlin.math.sin(a)
+        val outX = (kotlin.math.abs(w * co) + kotlin.math.abs(h * si) - w) / 2
+        val outY = (kotlin.math.abs(w * si) + kotlin.math.abs(h * co) - h) / 2
+        val reach = ts / 2 * (kotlin.math.abs(co) + kotlin.math.abs(si))
+        c.save()
+        c.rotate(cam.turn, w / 2f, h / 2f)
+        for (ty in floor((top - outY) / ts).toInt()..floor((top + h + outY) / ts).toInt()) {
             if (ty !in 0 until n) continue
-            for (tx in floor(left / ts).toInt()..floor((left + w) / ts).toInt()) {
+            for (tx in floor((left - outX) / ts).toInt()..floor((left + w + outX) / ts).toInt()) {
+                val mx = (tx + .5) * ts - left - w / 2.0
+                val my = (ty + .5) * ts - top - h / 2.0
+                if (kotlin.math.abs(mx * co - my * si) > w / 2.0 + reach || kotlin.math.abs(mx * si + my * co) > h / 2.0 + reach) continue
                 val wrapped = Math.floorMod(tx, n)
                 r.set((tx * ts - left).toFloat(), (ty * ts - top).toFloat(), ((tx + 1) * ts - left).toFloat(), ((ty + 1) * ts - top).toFloat())
                 val b = tiles.get(z, wrapped, ty)
@@ -137,6 +151,7 @@ class TripRenderer(private val tiles: TileStore) {
                 }
             }
         }
+        c.restore()
         text(10f, Ink.DIM, false)
         p.textAlign = Paint.Align.RIGHT
         c.drawText("© OpenStreetMap", creditBox.right - 6 * dp, creditBox.bottom - 6 * dp, p)
@@ -147,6 +162,21 @@ class TripRenderer(private val tiles: TileStore) {
     private fun sy(lat: Double, size: Double, h: Int) = ((Camera.wy(lat) - cam.y) * size + h / 2.0).toFloat()
 
     fun route(c: Canvas, w: Int, h: Int, e: TripEngine) {
+        c.save()
+        c.rotate(cam.turn, w / 2f, h / 2f)
+        onMap(c, w, h, e)
+        c.restore()
+    }
+
+    /** Draws a sign on a turned map the right way up. */
+    private inline fun upright(c: Canvas, x: Float, y: Float, draw: () -> Unit) {
+        c.save()
+        c.rotate(-cam.turn, x, y)
+        draw()
+        c.restore()
+    }
+
+    private fun onMap(c: Canvas, w: Int, h: Int, e: TripEngine) {
         val t = e.trip
         val size = cam.size(tile)
         if (t != null) {
@@ -167,19 +197,21 @@ class TripRenderer(private val tiles: TileStore) {
                 val x = sx(v.lon, size, w)
                 val y = sy(v.lat, size, h)
                 disc(c, x, y, 11f, Ink.PANEL, Ink.TEXT)
-                Icons.pin(c, x, y, 15 * dp, Ink.TEXT, Ink.PANEL)
+                upright(c, x, y) { Icons.pin(c, x, y, 15 * dp, Ink.TEXT, Ink.PANEL) }
             }
             e.plan?.stops?.filter { it.km > from }?.forEach { s ->
                 val x = sx(s.lon, size, w)
                 val y = sy(s.lat, size, h)
                 disc(c, x, y, 11f, Ink.PANEL, Ink.TEXT)
-                stopIcon(c, s, x, y, 13 * dp)
+                upright(c, x, y) { stopIcon(c, s, x, y, 13 * dp) }
             }
             if (edit) for (v in t.vias) if (!v.stop && v.km >= from) disc(c, sx(v.lon, size, w), sy(v.lat, size, h), 6f, 0xFFFFFFFF.toInt(), Ink.ROUTE)
             // Above the line, so a stop at the same spot doesn't hide it.
             for (x in shut(e)) {
                 val q = t.route.pointAt(max(from, x.from))
-                Icons.warn(c, sx(q.lon, size, w), sy(q.lat, size, h) - 16 * dp, 26 * dp, Ink.RED, Ink.BG)
+                val x0 = sx(q.lon, size, w)
+                val y0 = sy(q.lat, size, h)
+                upright(c, x0, y0) { Icons.warn(c, x0, y0 - 16 * dp, 26 * dp, Ink.RED, Ink.BG) }
             }
             if (e.guiding) e.nextTurn()?.let { n ->
                 val q = t.route.pointAt(n.km)
@@ -188,7 +220,7 @@ class TripRenderer(private val tiles: TileStore) {
             val x = sx(t.dest.lon, size, w)
             val y = sy(t.dest.lat, size, h)
             disc(c, x, y, 12f, Ink.TEXT, Ink.BG)
-            Icons.flag(c, x, y, 14 * dp, Ink.BG)
+            upright(c, x, y) { Icons.flag(c, x, y, 14 * dp, Ink.BG) }
         }
         ways.forEachIndexed { i, x ->
             val q = x.through.firstOrNull() ?: x.route.pointAt(x.route.totalKm / 2)
@@ -197,7 +229,7 @@ class TripRenderer(private val tiles: TileStore) {
             disc(c, a, b, 11f, Ink.TEXT, Ink.BG)
             text(14f, Ink.BG, true)
             p.textAlign = Paint.Align.CENTER
-            c.drawText(letter(i), a, b + 5 * dp, p)
+            upright(c, a, b) { c.drawText(letter(i), a, b + 5 * dp, p) }
             p.textAlign = Paint.Align.LEFT
         }
         val me = e.here ?: return
@@ -731,6 +763,84 @@ class TripRenderer(private val tiles: TileStore) {
             }
             p.textAlign = Paint.Align.LEFT
         }
+    }
+
+    /** The weather at each stop and on arrival, with the warnings in between. */
+    fun weatherList(c: Canvas, box: RectF, e: TripEngine) {
+        val all = com.jason.roadtrip.Ahead.weatherList(e)
+        if (all.isEmpty()) return
+        val head = 28 * dp
+        val row = 43 * dp
+        val fits = ((box.height() - head) / row).toInt().coerceAtLeast(2)
+        // The destination and the worst warning always stay on the list.
+        val worst = all.filter { it.warning != null }.maxByOrNull { it.wx!!.risk }
+        val keep = setOfNotNull(all.last(), worst)
+        val l = if (all.size <= fits) all else (keep + (all - keep).take((fits - keep.size).coerceAtLeast(0))).sortedBy { it.km }
+        fill(c, RectF(box.left, box.top, box.right, box.top + head + row * l.size), Ink.PANEL)
+        val x2 = box.right - 12 * dp
+        text(13f, Ink.DIM, false)
+        c.drawText(if (l.size < all.size) "Weather when you get there · ${all.size - l.size} more not shown" else "Weather when you get there", box.left + 12 * dp, box.top + 20 * dp, p)
+        for ((i, s) in l.withIndex()) {
+            val y = box.top + head + row * i
+            p.color = Ink.LINE
+            c.drawRect(box.left + 12 * dp, y, x2, y + dp, p)
+            val x = s.wx
+            val bad = x != null && x.risk != Risk.OK
+            if (s.warning != null) Icons.warn(c, box.left + 24 * dp, y + row / 2, 24 * dp, Ink.risk(x!!.risk), Ink.BG)
+            else if (x != null) Icons.sky(c, x.sky, x.day, box.left + 24 * dp, y + row / 2, 26 * dp)
+            // What it's like, on the right. A warning says that in its name, so there it's the wind.
+            val said = if (x == null) "No forecast yet" else if (s.warning != null) "gusts ${x.gustKmh.toInt()} km/h" else x.label
+            p.textAlign = Paint.Align.RIGHT
+            text(15f, Ink.TEXT, true)
+            if (x != null) c.drawText(x.temp, x2, y + 19 * dp, p)
+            text(12.5f, if (bad && s.warning == null) Ink.risk(x!!.risk) else Ink.DIM, false)
+            c.drawText(said, x2, y + 36 * dp, p)
+            val used = p.measureText(said)
+            p.textAlign = Paint.Align.LEFT
+            val left = box.left + 44 * dp
+            text(15f, if (s.warning != null) Ink.risk(x!!.risk) else Ink.TEXT, true)
+            c.drawText(wrap(s.name, x2 - 52 * dp - left, 1)[0], left, y + 19 * dp, p)
+            text(12.5f, Ink.DIM, false)
+            val away = Math.round(s.km - e.kmNow)
+            val where = s.warning?.let { w ->
+                (if (away < 1) "Here" else "In $away km") + ", for ${Math.round(w.to - s.km).coerceAtLeast(1)} km"
+            } ?: "$away km · ${s.time}"
+            c.drawText(wrap(where, x2 - used - 10 * dp - left, 1)[0], left, y + 36 * dp, p)
+        }
+    }
+
+    /** A warning that's close, standing on [bottom]. */
+    fun warning(c: Canvas, left: Float, bottom: Float, width: Float, w: com.jason.roadtrip.Ahead.Warning, e: TripEngine) {
+        val b = RectF(left, bottom - 50 * dp, left + width, bottom)
+        val color = Ink.risk(w.wx.risk)
+        fill(c, b, Ink.PANEL)
+        Icons.warn(c, b.left + 27 * dp, b.centerY(), 30 * dp, color, Ink.BG)
+        val x = b.left + 52 * dp
+        val room = b.right - 10 * dp - x
+        val away = Math.round(w.from - e.kmNow)
+        text(17f, color, true)
+        c.drawText(wrap(if (away < 1) "${w.wx.label} here" else "${w.wx.label} in $away km", room, 1)[0], x, b.top + 21 * dp, p)
+        text(13.5f, Ink.TEXT, false)
+        val more = Math.round(w.to - maxOf(w.from, e.kmNow)).coerceAtLeast(1)
+        c.drawText(wrap("For $more km · ${w.wx.temp}, gusts ${w.wx.gustKmh.toInt()} km/h", room, 1)[0], x, b.top + 40 * dp, p)
+    }
+
+    /** Points north on a turned map. */
+    fun compass(c: Canvas, x: Float, y: Float) {
+        disc(c, x, y, 13f, Ink.PANEL, Ink.LINE)
+        c.save()
+        c.rotate(cam.turn, x, y)
+        p.style = Paint.Style.FILL
+        for ((tip, color) in listOf(-10f to Ink.RED, 10f to Ink.DIM)) {
+            path.reset()
+            path.moveTo(x, y + tip * dp)
+            path.lineTo(x - 4 * dp, y)
+            path.lineTo(x + 4 * dp, y)
+            path.close()
+            p.color = color
+            c.drawPath(path, p)
+        }
+        c.restore()
     }
 
     /** The speed, and the limit on a sign beside it. Standing on [bottom], starting at [x]. */

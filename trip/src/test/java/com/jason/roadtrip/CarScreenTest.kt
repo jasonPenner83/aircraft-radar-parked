@@ -54,9 +54,9 @@ class CarScreenTest {
         TripEngine.setForTest(t, Settings(tankL = 87.0), fuel, km, true, t.route.pointAt(km), kmh)
     }
 
-    private fun shot(name: String, w: Int = 800, h: Int = 415, details: Boolean = true, stops: Boolean = false) {
+    private fun shot(name: String, w: Int = 800, h: Int = 415, details: Boolean = true, side: CarLayout.Side? = null) {
         val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        CarLayout(TripRenderer(TileStore(app) {})).also { it.details = details; it.stops = stops }.draw(Canvas(b), w, h, MapScreen.safeArea(w, h, null, null), TripEngine)
+        CarLayout(TripRenderer(TileStore(app) {})).also { it.details = details; it.side = side }.draw(Canvas(b), w, h, MapScreen.safeArea(w, h, null, null), TripEngine)
         val f = File("build/shots/$name.png")
         f.parentFile!!.mkdirs()
         f.outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
@@ -88,7 +88,7 @@ class CarScreenTest {
         TripEngine.wallClock = { night }
         val t = ownStops(Fake.trip(now)).let { it.copy(vias = it.vias + it.route.pointAt(420.0).let { p -> Via("Motel", p.lat, p.lon, true, 420.0, StopKind.NIGHT) }) }
         fun go(km: Double, kmh: Double) = TripEngine.setForTest(t, Settings(tankL = 87.0), 70.0, km, true, t.route.pointAt(km), kmh)
-        go(60.0, 118.0); shot("stops", details = false, stops = true); shot("stops-wide", 1280, 720, false, true)
+        go(60.0, 118.0); shot("stops", details = false, side = CarLayout.Side.STOPS); shot("stops-wide", 1280, 720, false, CarLayout.Side.STOPS)
         val l = TripEngine.stopTimes()
         assertEquals(TripEngine.plan!!.stops.count { it.km > 60 } + 1, l.size)
         assertNull(l.last().stop)
@@ -102,10 +102,47 @@ class CarScreenTest {
         val morning = l[bed].stop!!.let { it.eta + it.minutes * 60L }
         assertEquals(com.jason.roadtrip.core.Pace.seconds(t.route, l[bed].km, l[bed + 1].km, 0.0), (l[bed + 1].limit - morning).toDouble(), 2.0)
         // In town there's only the plan.
-        go(1.0, 45.0); shot("stops-town", details = false, stops = true)
+        go(1.0, 45.0); shot("stops-town", details = false, side = CarLayout.Side.STOPS)
         assertTrue(TripEngine.stopTimes().all { it.mine == null })
         assertEquals(TripEngine.plan!!.arrival, TripEngine.stopTimes().last().limit)
-        put(60.0, 118.0, 87.0); shot("stops-few", details = false, stops = true)
+        put(60.0, 118.0, 87.0); shot("stops-few", details = false, side = CarLayout.Side.STOPS)
+        TripEngine.wallClock = { System.currentTimeMillis() / 1000 }
+    }
+
+    @Test fun weatherAtStopsAndWarnings() {
+        val t = ownStops(Fake.trip(now))
+        fun go(km: Double) = TripEngine.setForTest(t, Settings(tankL = 87.0), 70.0, km, true, t.route.pointAt(km), 108.0)
+        go(60.0); shot("wx", details = false, side = CarLayout.Side.WEATHER); shot("wx-wide", 1280, 720, false, CarLayout.Side.WEATHER)
+        val w = Ahead.warnings(TripEngine)
+        println("WARN " + w.map { "${it.wx.label} ${it.from.toInt()}-${it.to.toInt()}" })
+        assertEquals(2, w.size)
+        val l = Ahead.weatherList(TripEngine)
+        assertEquals(TripEngine.plan!!.stops.count { it.km > 60 } + w.size + 1, l.size)
+        assertTrue(l.zipWithNext().all { (a, b) -> a.km <= b.km })
+        // Quiet until it's close, then shown until the truck is well into it.
+        assertNull(Ahead.entering(TripEngine))
+        go(w[0].from - 20); assertEquals(w[0].from, Ahead.entering(TripEngine)!!.from, .1); shot("wx-near", details = false)
+        go(w[0].from + 5); assertEquals(w[0].from, Ahead.entering(TripEngine)!!.from, .1); shot("wx-in", details = false, side = CarLayout.Side.WEATHER)
+        go(w[0].from + 12); assertNull(Ahead.entering(TripEngine))
+    }
+
+    /** With the track up, the truck stays put on the screen and the road ahead goes up from it, whichever way it drives. */
+    @Test fun trackUpKeepsTheRoadAheadUp() {
+        put(30.0, 100.0)
+        val r = Fake.trip(now).route
+        val base = now
+        for (i in 0..8) fix(r.pointAt(30.0 + i * .028), 100.0, base, 278f)
+        val ren = TripRenderer(TileStore(app) {})
+        val b = Bitmap.createBitmap(800, 415, Bitmap.Config.ARGB_8888)
+        CarLayout(ren).draw(Canvas(b), 800, 415, MapScreen.safeArea(800, 415, null, null), TripEngine)
+        val m = android.graphics.Matrix().apply { setRotate(ren.cam.turn, 400f, 207.5f) }
+        val k = ren.cam.size(ren.tileSize())
+        fun on(p: LatLon) = floatArrayOf(((com.jason.roadtrip.render.Camera.wx(p.lon) - ren.cam.x) * k + 400).toFloat(), ((com.jason.roadtrip.render.Camera.wy(p.lat) - ren.cam.y) * k + 207.5).toFloat()).also { m.mapPoints(it) }
+        val truck = on(TripEngine.here!!)
+        val ahead = on(r.pointAt(TripEngine.kmNow + 2))
+        println("TRACK ${truck.toList()} ${ahead.toList()}")
+        assertTrue(truck[0] in 380f..700f && truck[1] in 210f..330f)
+        assertTrue(ahead[1] < truck[1] - 20 && Math.abs(ahead[0] - truck[0]) < 20)
         TripEngine.wallClock = { System.currentTimeMillis() / 1000 }
     }
 
@@ -124,7 +161,11 @@ class CarScreenTest {
         put(30.0, 100.0)
         val at = now
         for (i in 0..8) fix(r.pointAt(30.0 + i * .028), 100.0, at, 278f)
+        assertTrue(TripEngine.trackUp)
+        shot("map-track", details = false)
+        TripEngine.turnMap(false)
         shot("map-west", details = false)
+        TripEngine.turnMap(true)
         TripEngine.wallClock = { System.currentTimeMillis() / 1000 }
         val t = ownStops(Fake.trip(now))
         TripEngine.setForTest(t, Settings(tankL = 87.0), 87.0, 0.0, false, t.route.pointAt(0.0), Double.NaN)

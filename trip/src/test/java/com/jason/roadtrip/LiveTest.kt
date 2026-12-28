@@ -96,9 +96,13 @@ class LiveTest {
             draw(name)
         }
         for ((km, kmh, nm) in listOf(Triple(1.0, 45.0, "live-map-town"), Triple(150.0, 104.0, "live-map-highway"))) {
-            TripEngine.setForTest(t, Settings(), 70.0, km, true, r.pointAt(km), kmh)
+            val p = r.pointAt(km)
+            val q = r.pointAt(km + .1)
+            val head = Math.toDegrees(Math.atan2((q.lon - p.lon) * Math.cos(Math.toRadians(p.lat)), q.lat - p.lat))
+            TripEngine.setForTest(t, Settings(), 70.0, km, true, p, kmh, head)
             draw(nm, true)
         }
+        draw("live-map-weather", true, CarLayout.Side.WEATHER)
         assertTrue(r.turns.size > 5)
         assertTrue(f.pois.any { it.fuel })
         assertTrue(n > r.pts.size / 3)
@@ -136,9 +140,9 @@ class LiveTest {
         }
     }
 
-    private fun draw(name: String, show: Boolean = false) {
+    private fun draw(name: String, show: Boolean = false, side: CarLayout.Side? = null) {
         val b = Bitmap.createBitmap(800, 415, Bitmap.Config.ARGB_8888)
-        val lay = CarLayout(TripRenderer(TileStore(app) {}))
+        val lay = CarLayout(TripRenderer(TileStore(app) {})).also { it.side = side }
         val safe = MapScreen.safeArea(800, 415, null, null)
         repeat(12) {
             lay.draw(Canvas(b), 800, 415, safe, TripEngine)

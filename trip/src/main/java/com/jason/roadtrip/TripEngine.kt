@@ -927,6 +927,15 @@ object TripEngine {
     private var cueStage = 0
     private var rerouteWait = 15L
 
+    /** The truck's map turns so the road ahead points up, instead of keeping north there. */
+    var trackUp = true; private set
+
+    fun turnMap(on: Boolean) {
+        trackUp = on
+        save()
+        changed()
+    }
+
     fun setGuide(g: Guide) {
         guide = g
         held = false
@@ -1125,7 +1134,7 @@ object TripEngine {
             .putString("live", JSONObject().put("driving", driving).put("km", kmNow)
                 .put("fuel", if (fuelL.isNaN()) -1.0 else fuelL).put("since", sinceBreakSec).put("at", now())
                 .put("gained", gainedSec).put("burned", burnedL)
-                .put("guide", guide.name).put("start", startPct).put("truckAt", truckAt).put("setAt", fuelSetAt).put("begun", begun).toString())
+                .put("guide", guide.name).put("trackUp", trackUp).put("start", startPct).put("truckAt", truckAt).put("setAt", fuelSetAt).put("begun", begun).toString())
             .apply()
         if (light) return
         keep()
@@ -1178,6 +1187,7 @@ object TripEngine {
             l.getDouble("fuel").let { if (it >= 0) fuelL = it * grown }
             startPct = l.optDouble("start", 100.0)
             guide = Guide.entries.firstOrNull { it.name == l.optString("guide") } ?: Guide.VOICE
+            trackUp = l.optBoolean("trackUp", true)
             truckAt = l.optLong("truckAt")
             fuelSetAt = l.optLong("setAt")
             // Pick a drive back up only if it was running recently.
@@ -1195,7 +1205,8 @@ object TripEngine {
     }
 
     /** Test hook: puts a ready-made trip in place without the network. */
-    internal fun setForTest(t: Trip?, s: Settings, fuel: Double, km: Double, drive: Boolean, at: LatLon?, kmh: Double) {
+    internal fun setForTest(t: Trip?, s: Settings, fuel: Double, km: Double, drive: Boolean, at: LatLon?, kmh: Double, head: Double = heading) {
+        heading = head
         job++
         rerouting = false
         filling = false

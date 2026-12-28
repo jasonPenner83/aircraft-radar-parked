@@ -9,15 +9,20 @@ import com.jason.roadtrip.core.LatLon
 
 /**
  * Arranges the car screen. Normally that's a full map the way Google Maps has it: the turn at the top left,
- * the arrival and the speed at the bottom. [details] swaps in the weather timeline and the pace panel.
+ * the arrival and the speed at the bottom. [side] puts a list beside the turn,
+ * and [details] swaps in the weather timeline and the pace panel.
  */
 class CarLayout(private val ren: TripRenderer) {
     /** Weather along the way and what the speed is worth, instead of the plain map. */
     var details = false
     /** The whole route on the plain map, instead of the truck. */
     var overview = false
-    /** The list of stops with their arrival times, beside the turn. */
-    var stops = false
+    enum class Side { STOPS, WEATHER }
+
+    /** A list beside the turn: arrival times, or weather, at the stops. */
+    var side: Side? = null
+    /** The map is still swinging round to the heading, so another frame is wanted. */
+    var turning = false; private set
     /** Follow the truck closely, or show everything still ahead. */
     var follow = false
     /** Show the whole route even though a turn is close. */
@@ -34,6 +39,8 @@ class CarLayout(private val ren: TripRenderer) {
         // Sync 3 cuts off a strip on the right, so keep words away from that edge.
         val d = (h / 415f).coerceIn(.8f, 3f)
         ren.dp = d
+        turning = false
+        if (details || e.trip == null) ren.cam.turn = 0f
         val g = 8 * d
         val area = RectF(safe.left + g, safe.top + g, minOf(safe.right.toFloat(), w - 18 * d) - g, safe.bottom - g)
         val t = e.trip
@@ -92,17 +99,23 @@ class CarLayout(private val ren: TripRenderer) {
     private fun maps(c: Canvas, w: Int, h: Int, area: RectF, g: Float, d: Float, e: TripEngine, t: Trip) {
         val guiding = e.guiding
         if (free && e.driving && System.currentTimeMillis() - freeAt > 20_000) free = false
-        val turn = RectF(area.left, area.top, area.left + 326 * d, area.top + 100 * d)
+        // As far from the top as from the side. Android Auto's buttons are at the other end of that row.
+        val top = minOf(area.top, area.left)
+        val turn = RectF(area.left, top, area.left + 326 * d, top + 100 * d)
         val two = e.arrivals() != null
         val card = RectF(area.left, area.bottom - 74 * d, area.left + (if (two) 398 else 236) * d, area.bottom)
         // Where nothing covers the map.
         val list = RectF(maxOf(turn.right + g, area.right - 420 * d), area.top, area.right, card.top - g)
-        val open = if (stops) RectF(area.left, if (guiding) turn.bottom + 32 * d else area.top, list.left, card.top)
+        val warned = com.jason.roadtrip.Ahead.entering(e)
+        val open = if (side != null) RectF(area.left, if (guiding) turn.bottom + 32 * d else area.top, list.left, card.top - (if (warned != null) 58 * d else 0f))
             else RectF(if (guiding) turn.right else area.left, area.top, area.right, card.top)
         val here = e.here
         if (!free) {
             if (e.driving && !overview && here != null) chase(e, here, open, w, h)
-            else ren.cam.fit(rest(e, t), RectF(open).apply { inset(30 * d, 26 * d) }, w, h, ren.tileSize())
+            else {
+                ren.cam.turn = 0f
+                ren.cam.fit(rest(e, t), RectF(open).apply { inset(30 * d, 26 * d) }, w, h, ren.tileSize())
+            }
         }
         ren.map(c, w, h, RectF(open.left, open.top, area.right, area.bottom))
         ren.thick = if (e.driving && !overview) 1.6f else 1.1f
@@ -111,9 +124,12 @@ class CarLayout(private val ren: TripRenderer) {
         ren.eta(c, card, e)
         if (e.driving) ren.speed(c, card.right + g, area.bottom, e)
         if (guiding) ren.turnCard(c, turn, e)
-        if (stops) ren.stopList(c, list, e)
+        if (side == Side.STOPS) ren.stopList(c, list, e)
+        if (side == Side.WEATHER) ren.weatherList(c, list, e)
+        warned?.let { ren.warning(c, area.left, card.top - g, 326 * d, it, e) }
+        if (ren.cam.turn != 0f) ren.compass(c, area.right - 20 * d, area.bottom - 36 * d)
         val note = e.busy ?: if (e.wxNow) "Weather right now" else null
-        if (note != null) ren.pill(c, open.left + g, if (stops) open.top + g else area.top, note)
+        if (note != null) ren.pill(c, open.left + g, if (side != null) open.top + g else area.top, note)
     }
 
     /** Keeps the truck in view with most of the room ahead of it, closer in as a turn comes up or in town. */
@@ -122,13 +138,27 @@ class CarLayout(private val ren: TripRenderer) {
         val v = if (e.speed.isNaN()) 0.0 else e.speed
         ren.cam.zoom = if (next != null && next < .5) 16.0 else if (v < 70 || (next != null && next < 2)) 15.0 else 13.0
         val k = ren.cam.size(ren.tileSize())
-        val a = Math.toRadians(if (e.heading.isNaN()) 0.0 else e.heading)
+        swing(if (e.trackUp && !e.heading.isNaN()) -e.heading.toFloat() else 0f)
+        // Which way the truck points on the screen.
+        val a = Math.toRadians((if (e.heading.isNaN()) 0.0 else e.heading) + ren.cam.turn)
         val ahead = if (e.heading.isNaN()) 0f else .3f
-        val x = open.centerX() - Math.sin(a) * open.width() * ahead
-        val y = open.centerY() + Math.cos(a) * open.height() * ahead
-        ren.cam.x = Camera.wx(here.lon) + (w / 2f - x) / k
-        ren.cam.y = Camera.wy(here.lat) + (h / 2f - y) / k
+        val dx = w / 2f - (open.centerX() - Math.sin(a) * open.width() * ahead)
+        val dy = h / 2f - (open.centerY() + Math.cos(a) * open.height() * ahead)
+        val b = Math.toRadians(-ren.cam.turn.toDouble())
+        ren.cam.x = Camera.wx(here.lon) + (dx * Math.cos(b) - dy * Math.sin(b)) / k
+        ren.cam.y = Camera.wy(here.lat) + (dx * Math.sin(b) + dy * Math.cos(b)) / k
     }
+
+    /** Turns the map the short way round, a part of the way each frame. */
+    private fun swing(to: Float) {
+        val off = ((to - ren.cam.turn) % 360 + 540) % 360 - 180
+        val near = kotlin.math.abs(off) < 2 || !swung
+        swung = true
+        turning = !near
+        ren.cam.turn = (if (near) to else ren.cam.turn + off * .35f) % 360
+    }
+
+    private var swung = false
 
     /** Everything still to drive, thinned out. */
     private fun rest(e: TripEngine, t: Trip): List<LatLon> {

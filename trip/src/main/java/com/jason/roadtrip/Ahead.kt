@@ -160,6 +160,51 @@ object Ahead {
         return out.sortedBy { it.km }
     }
 
+    /** A stretch where the weather needs care. */
+    class Warning(val from: Double, val to: Double, val wx: Wx)
+
+    /** What to watch for from here on, for the hour the truck gets there. Each reaches half-way to the next forecast. */
+    fun warnings(e: TripEngine): List<Warning> {
+        val t = e.trip ?: return emptyList()
+        val p = e.plan ?: return emptyList()
+        val out = ArrayList<Warning>()
+        for ((i, w) in t.wx.withIndex()) {
+            val a = if (i == 0) 0.0 else (t.wx[i - 1].km + w.km) / 2
+            val b = if (i == t.wx.size - 1) t.route.totalKm else (w.km + t.wx[i + 1].km) / 2
+            if (b <= e.kmNow) continue
+            val x = w.at(p.etaAt(maxOf(w.km, e.kmNow))) ?: continue
+            if (x.risk == Risk.OK) continue
+            val last = out.lastOrNull()
+            if (last != null && last.to == a && last.wx.label == x.label)
+                out[out.size - 1] = Warning(last.from, b, if (x.gustKmh > last.wx.gustKmh) x else last.wx)
+            else out += Warning(a, b, x)
+        }
+        return out
+    }
+
+    /** The warning to put in front of the driver: from 30 km before it starts until 10 km in. */
+    fun entering(e: TripEngine): Warning? =
+        if (!e.driving) null else warnings(e).filter { it.from - 30 <= e.kmNow && e.kmNow <= it.from + 10 }.maxByOrNull { it.wx.risk }
+
+    /** One line of the weather list: a stop, the destination, or a [warning]. [wx] is null past the forecast. */
+    class WxLine(val km: Double, val name: String, val time: String, val wx: Wx?, val stop: Stop?, val warning: Warning?)
+
+    /** Weather only where it matters: at the stops, on arrival, and where there's a warning. */
+    fun weatherList(e: TripEngine): List<WxLine> {
+        val t = e.trip ?: return emptyList()
+        val p = e.plan ?: return emptyList()
+        val out = ArrayList<WxLine>()
+        for (s in p.stops) if (s.km > e.kmNow)
+            out += WxLine(s.km, s.name.ifEmpty { s.town.ifEmpty { s.kind } }, e.time(s.eta, t.offsetAt(s.km)), t.wxNear(s.km)?.at(s.eta), s, null)
+        for (w in warnings(e)) {
+            val at = maxOf(w.from, e.kmNow)
+            out += WxLine(at, w.wx.label, e.time(p.etaAt(at), t.offsetAt(at)), w.wx, null, w)
+        }
+        out.sortBy { it.km }
+        val end = t.route.totalKm
+        return out + WxLine(end, t.dest.name, e.time(p.arrival, t.offsetAt(end)), t.wx.lastOrNull()?.at(p.arrival), null, null)
+    }
+
     private fun weather(e: TripEngine, w: WxPoint, eta: Long): Item? {
         val x = w.at(eta) ?: return null
         val time = e.time(eta, w.utcOffsetSec)
