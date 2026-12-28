@@ -779,6 +779,38 @@ class CarScreenTest {
         }
     }
 
+    @Test fun theClusterTakesTurnsOnALongStretch() {
+        fun step() = com.jason.roadtrip.car.CarNav.trip()!!.let { it.steps.single() to it.stepTravelEstimates.single() }
+        val base = 1_700_000_000L / 80 * 80
+        fun at(km: Double, sec: Long): Pair<androidx.car.app.navigation.model.Step, androidx.car.app.navigation.model.TravelEstimate> {
+            TripEngine.wallClock = { base }
+            val t = Fake.trip(base)
+            TripEngine.setForTest(t, Settings(tankL = 87.0), 70.0, km, true, t.route.pointAt(km), 100.0)
+            TripEngine.wallClock = { base + sec }
+            return step()
+        }
+        val seen = (0L until 48 step 8).map { at(250.0, it) }
+        println("CLUSTER " + seen.map { "${it.first.road} ${it.second.remainingDistance}" })
+        val stop = TripEngine.plan!!.stops.first { it.km > 251 }
+        // The turn is back every other time, with its own arrow and distance.
+        for (i in seen.indices step 2) {
+            assertEquals("Grant Road", seen[i].first.road.toString())
+            assertEquals(150.0, seen[i].second.remainingDistance!!.displayDistance, 1.0)
+        }
+        val s = seen[1]
+        assertTrue(s.first.road.toString(), s.first.road.toString().let { it.startsWith(if (stop.fuel) "Fuel " else "Stop ") && it.length <= 26 && (it.contains("AM") || it.contains("PM")) })
+        assertEquals(stop.km - 250.0, s.second.remainingDistance!!.displayDistance, 1.0)
+        assertEquals(androidx.car.app.navigation.model.Maneuver.TYPE_STRAIGHT, s.first.maneuver!!.type)
+        assertTrue(seen.any { it.first.road.toString().startsWith("Snow") })
+        // Close to the turn there's nothing but the turn.
+        for (sec in 0L until 80) for (km in listOf(390.5, 395.0, 399.5)) assertEquals("Grant Road", at(km, sec).first.road.toString())
+        TripEngine.showOnCluster(false)
+        for (sec in 0L until 80) assertEquals("Grant Road", at(250.0, sec).first.road.toString())
+        TripEngine.showOnCluster(true)
+        TripEngine.wallClock = { System.currentTimeMillis() / 1000 }
+        TripEngine.endDrive()
+    }
+
     @Test fun templatesAreAcceptedByTheLibrary() {
         put(60.0, 118.0)
         val c = TestCarContext.createCarContext(app)

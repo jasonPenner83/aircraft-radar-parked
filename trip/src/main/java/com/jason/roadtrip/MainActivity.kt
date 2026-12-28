@@ -922,6 +922,13 @@ class MainActivity : Activity() {
                 toast("The truck screen now wears ${looks[w].label}")
             }.show()
         })
+        fun gauges() = "Between the gauges: ${if (TripEngine.clusterInfo) "turns, next stop, warnings" else "turns only"}"
+        box.addView(button(gauges(), false) {}.apply {
+            setOnClickListener {
+                TripEngine.showOnCluster(!TripEngine.clusterInfo)
+                text = gauges()
+            }
+        })
         val tank = field("Tank size (L)", n(s.tankL))
         val per = field("Highway fuel use at 100 km/h (L/100 km)", n(s.per100))
         val res = field("Refuel before the tank drops below (%)", n(s.reservePct))
