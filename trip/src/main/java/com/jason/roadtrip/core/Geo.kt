@@ -131,6 +131,22 @@ class Route(val pts: List<LatLon>, val cumKm: DoubleArray, val cumSec: DoubleArr
     /** Posted limit in km/h for the piece starting at each point. NaN = not mapped. */
     val limit = DoubleArray(pts.size) { Double.NaN }
 
+    /** Where the map was asked for the limit and answered, even if it had none to give. */
+    val asked = BooleanArray(pts.size)
+
+    /** The first stretch from [fromKm] on that still needs its limits, up to 120 km long. */
+    fun unasked(fromKm: Double): IntRange? {
+        fun open(i: Int) = limit[i].isNaN() && !asked[i]
+        val a = (index(fromKm) until pts.size - 1).firstOrNull(::open) ?: return null
+        var b = a + 1
+        var last = b
+        while (b < pts.size - 1 && cumKm[b + 1] - cumKm[a] < 120 && b - a < 8000) {
+            if (open(b)) last = b + 1
+            b++
+        }
+        return a..last
+    }
+
     /** Turn-by-turn instructions in order; empty when the route came without them. */
     var turns: List<Turn> = emptyList()
 

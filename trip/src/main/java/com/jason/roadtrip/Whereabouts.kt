@@ -125,7 +125,7 @@ object Whereabouts {
             Line("Position", if (p == null) "Waiting for GPS" else "${degrees(p.lat, "N", "S")}, ${degrees(p.lon, "E", "W")}" +
                 (if (accuracy.isNaN()) "" else "  ±${accuracy.roundToInt()} m")),
             Line("Road", roadNow(e)),
-            Line("Speed", if (e.speed.isNaN()) "No reading" else "${e.speed.roundToInt()} km/h"),
+            Line("Speed", if (e.speed.isNaN()) "No reading" else "${e.speed.roundToInt()} km/h" + (e.trip?.route?.limitAt(e.kmNow)?.takeIf { !it.isNaN() }?.let { ", limit ${it.roundToInt()}" } ?: "")),
             Line("Track", if (e.heading.isNaN()) "Shows once you're moving" else track(e.heading)),
             Line(if (altitude.isNaN() && !height.isNaN()) "Ground height" else "Altitude",
                 if (height.isNaN()) "No reading" else String.format(Locale.CANADA, "%,d m (%,d ft)", height.roundToInt(), (height / .3048).roundToInt())),

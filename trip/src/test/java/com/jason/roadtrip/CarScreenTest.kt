@@ -191,6 +191,58 @@ class CarScreenTest {
         assertEquals(6, (com.jason.roadtrip.car.ThemeScreen(TestCarContext.createCarContext(app)).onGetTemplate() as ListTemplate).singleList!!.items.size)
     }
 
+    @Test fun missingLimitsAreFetchedOnTheRoad() {
+        val t = Fake.trip(now)
+        val r = t.route
+        r.limit.fill(Double.NaN)
+        val was = TripEngine.askLimits
+        val asked = ArrayList<IntRange>()
+        var down = true
+        TripEngine.askLimits = { route, part ->
+            synchronized(asked) { asked += part }
+            if (down) throw java.io.IOException("no signal")
+            route.limit.fill(110.0, part.first, part.last)
+            // One corner has no limit on the map. It must not be asked about for ever.
+            route.limit[part.first] = Double.NaN
+            route.asked.fill(true, part.first, part.last)
+            part.count()
+        }
+        TripEngine.setForTest(t, Settings(tankL = 87.0), 87.0, 100.0, true, r.pointAt(100.0), 100.0, top = true)
+        var sec = 0L
+        val base = now
+        fun fix() {
+            sec += 40
+            TripEngine.wallClock = { base + sec }
+            val p = r.pointAt(100.0)
+            TripEngine.onFix(Location("gps").apply {
+                latitude = p.lat; longitude = p.lon; speed = 0f
+                elapsedRealtimeNanos = 90_000_000_000_000_000L + sec * 1_000_000_000L
+            })
+        }
+        fun pause() {
+            Thread.sleep(15)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        }
+        fix()
+        settle { synchronized(asked) { asked.size == 1 } }
+        // It backs off while there's no signal.
+        pause(); fix(); pause()
+        assertEquals(1, synchronized(asked) { asked.size })
+        assertTrue(r.limitAt(100.0).isNaN())
+        down = false
+        repeat(60) { fix(); pause() }
+        assertEquals(110.0, r.limitAt(101.0), .1)
+        assertNull(r.unasked(100.0))
+        // The nearest road came first, and nothing behind the truck.
+        assertTrue(asked.all { it.first >= r.index(100.0) })
+        val n = asked.size
+        repeat(5) { fix(); pause() }
+        assertEquals(n, asked.size)
+        TripEngine.askLimits = was
+        TripEngine.wallClock = { System.currentTimeMillis() / 1000 }
+        TripEngine.endDrive()
+    }
+
     @Test fun theInfoPageSaysWhereTheTruckIs() {
         val sask = java.time.ZoneId.of("America/Regina")
         put(60.0, 104.0)
@@ -202,7 +254,7 @@ class CarScreenTest {
         val l = lines()
         println("INFO $l")
         assertEquals("Saskatchewan", l["Province"])
-        assertEquals("104 km/h", l["Speed"])
+        assertEquals("104 km/h, limit 110", l["Speed"])
         assertEquals("Trans-Canada Highway · SK 1", l["Road"])
         val made = TripEngine.trip!!.route.turns
         TripEngine.trip!!.route.turns = listOf(com.jason.roadtrip.core.Turn(59.0, com.jason.roadtrip.core.Move.RIGHT, "x", "Grid 640", "x"))

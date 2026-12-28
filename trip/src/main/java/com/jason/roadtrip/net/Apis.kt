@@ -313,30 +313,36 @@ object Router {
         }
     }
 
-    /** Fills in posted limits from the map, a stretch at a time. A stretch that fails stays unknown. */
+    /** Fills in posted limits from the map, a stretch at a time. A stretch that fails stays open for [limitsAhead]. */
     fun loadLimits(route: Route, fromKm: Double = 0.0, progress: () -> Unit = {}): Int {
-        var a = route.index(fromKm)
+        var km = fromKm
         var got = 0
         var misses = 0
-        while (a < route.pts.size - 1) {
-            var b = a + 1
-            while (b < route.pts.size - 1 && route.cumKm[b + 1] - route.cumKm[a] < 120 && b - a < 8000) b++
+        while (true) {
+            val part = route.unasked(km) ?: break
             runCatching {
-                val req = JSONObject()
-                    .put("encoded_polyline", Geo.encodePolyline(route.pts.subList(a, b + 1)))
-                    .put("shape_match", "walk_or_snap")
-                    .put("costing", "auto")
-                    .put("filters", JSONObject().put("action", "include").put("attributes",
-                        JSONArray(listOf("edge.speed_limit", "edge.begin_shape_index", "edge.end_shape_index", "shape"))))
-                got += applyLimits(route, a, Http.post("$VALHALLA/trace_attributes", req.toString(), "application/json"))
+                got += limits(route, part)
                 misses = 0
             }.onFailure { misses++ }
             if (misses >= 2) break // the server is down or stalled; don't keep the plan waiting
             progress()
-            a = b
-            if (a < route.pts.size - 1) Thread.sleep(1200) // shared server: about one request a second
+            km = route.cumKm[part.last]
+            if (route.unasked(km) != null) Thread.sleep(1200) // shared server: about one request a second
         }
         return got
+    }
+
+    /** The limits for one stretch. */
+    fun limits(route: Route, part: IntRange): Int {
+        val req = JSONObject()
+            .put("encoded_polyline", Geo.encodePolyline(route.pts.subList(part.first, part.last + 1)))
+            .put("shape_match", "walk_or_snap")
+            .put("costing", "auto")
+            .put("filters", JSONObject().put("action", "include").put("attributes",
+                JSONArray(listOf("edge.speed_limit", "edge.begin_shape_index", "edge.end_shape_index", "shape"))))
+        val n = applyLimits(route, part.first, Http.post("$VALHALLA/trace_attributes", req.toString(), "application/json"))
+        route.asked.fill(true, part.first, part.last)
+        return n
     }
 
     fun applyLimits(route: Route, base: Int, body: String): Int {

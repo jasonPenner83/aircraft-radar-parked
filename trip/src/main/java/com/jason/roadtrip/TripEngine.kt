@@ -401,6 +401,44 @@ object TripEngine {
         }
     }
 
+    private var topping = false
+    private var topAt = 0L
+    private var topWait = 30L
+
+    /** Swapped out in tests. */
+    internal var askLimits: (Route, IntRange) -> Int = Router::limits
+
+    /**
+     * Fetches what the plan is still missing on the road ahead: a dead zone, an app update or a restart can cut the
+     * first look short, and a new route has stretches nobody asked about. One request at a time, the nearest road first.
+     */
+    private fun topUp() {
+        val t = trip ?: return
+        if (topping || filling || rerouting || editing || busy != null || now() - topAt < topWait) return
+        val part = t.route.unasked(kmNow)
+        val bare = t.pois.isEmpty() && t.towns.isEmpty()
+        if (part == null && !bare) return
+        topping = true
+        topAt = now()
+        io.execute {
+            val ok = runCatching { if (part != null) askLimits(t.route, part) }.isSuccess
+            val found = if (!bare || !ok) null else runCatching { Along.parse(Along.load(t.route), t.route) }.getOrNull()
+            main.post {
+                topping = false
+                // Every failure waits longer, up to five minutes.
+                topWait = if (ok && (!bare || found != null)) 5 else (topWait * 2).coerceIn(30, 300)
+                val cur = trip
+                if (cur != null && cur.route === t.route) {
+                    if (found != null) trip = cur.copy(pois = found.pois, towns = found.towns)
+                    if (ok) trip = trip!!.copy(gaps = cur.gaps.filterNot { it.startsWith("Speed limits didn't load") || (found != null && it.startsWith("Fuel stations")) })
+                    replan()
+                    save()
+                }
+                changed()
+            }
+        }
+    }
+
     private fun post(id: Int, f: () -> Unit) = main.post {
         if (id == job) {
             f()
@@ -856,6 +894,7 @@ object TripEngine {
         val p = LatLon(loc.latitude, loc.longitude)
         here = p
         Whereabouts.fix(app, loc)
+        topUp()
         val dt = if (prev == null) 0.0 else ((loc.elapsedRealtimeNanos - prev.elapsedRealtimeNanos) / 1e9)
         val kmh = if (loc.hasSpeed()) loc.speed * 3.6 else Double.NaN
         if (!kmh.isNaN()) {
@@ -1305,13 +1344,17 @@ object TripEngine {
     }
 
     /** Test hook: puts a ready-made trip in place without the network. */
-    internal fun setForTest(t: Trip?, s: Settings, fuel: Double, km: Double, drive: Boolean, at: LatLon?, kmh: Double, head: Double = heading) {
+    internal fun setForTest(t: Trip?, s: Settings, fuel: Double, km: Double, drive: Boolean, at: LatLon?, kmh: Double, head: Double = heading, top: Boolean = false) {
         heading = head
         job++
         rerouting = false
         filling = false
         editing = false
         begun = drive
+        // Only the test of this one may ask for anything.
+        topping = !top
+        topAt = 0
+        topWait = 30
         past.clear()
         settings = s
         trip = t
