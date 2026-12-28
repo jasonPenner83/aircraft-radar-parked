@@ -652,7 +652,7 @@ class CarScreenTest {
         val c = TestCarContext.createCarContext(app)
         val item = Ahead.all(TripEngine).first { it.stop === first }
         val rows = (StopScreen(c, item).onGetTemplate() as ListTemplate).singleList!!.items
-        assertEquals(3, rows.size)
+        assertEquals(4, rows.size)
         TripEngine.skip(first)
         val alerts = ArrayList<String>()
         TripEngine.onAlert = { alerts += it.title }
