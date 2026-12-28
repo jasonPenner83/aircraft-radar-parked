@@ -781,7 +781,7 @@ class MainActivity : Activity() {
                 val l = f.getOrDefault(emptyList())
                 if (l.isEmpty()) return@post toast(if (f.isSuccess) "No $q on the map around $name" else "Search isn't answering. Check your connection.")
                 AlertDialog.Builder(this).setTitle("$q around $name")
-                    .setItems(l.mapIndexed { i, n -> (if (i == 0 && l.size > 1) "Quickest: " else "") + "${n.place.name}\n${n.offText()}" + (if (n.place.detail.isEmpty()) "" else "\n${n.place.detail}") }.toTypedArray()) { _, w ->
+                    .setItems(l.mapIndexed { i, n -> (if (i == 0 && l.size > 1) "Best pick: " else "") + "${n.place.name}\n${n.offText()}" + (if (n.place.detail.isEmpty()) "" else "\n${n.where()}") }.toTypedArray()) { _, w ->
                         val p = l[w].place
                         val old = TripEngine.addFound(p, Search.kindOf(p), own)
                         toast(if (old == null) "Added ${p.name}" else "${p.name} instead of $old")

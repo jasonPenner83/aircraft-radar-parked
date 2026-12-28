@@ -174,7 +174,7 @@ class NearScreen(ctx: CarContext, private val kind: StopKind, private val spot: 
 }
 
 /** The way into a search by name around one stop. */
-private fun Screen.around(i: Ahead.Item, own: LatLon?) = Row.Builder().setTitle("Search around here").addText("A place by name, quickest one first")
+private fun Screen.around(i: Ahead.Item, own: LatLon?) = Row.Builder().setTitle("Search around here").addText("A place by name, best pick first")
     .setImage(icon(R.drawable.ic_search), Row.IMAGE_TYPE_ICON).setBrowsable(true)
     .setOnClickListener { screenManager.push(NamedScreen(carContext, Ahead.Spot(i.km, i.stop?.town?.ifEmpty { null } ?: i.name, i.time, ""), own)) }.build()
 
@@ -200,7 +200,7 @@ class NamedScreen(ctx: CarContext, private val spot: Ahead.Spot, private val own
             list.addItem(Row.Builder().setTitle(q).setOnClickListener { search(q) }.build())
         else for ((i, n) in l.take(6).withIndex()) {
             val kind = Search.kindOf(n.place)
-            list.addItem(Row.Builder().setTitle(n.place.name).addText((if (i == 0 && l.size > 1) "Quickest. " else "") + n.offText() + (if (n.place.detail.isEmpty()) "" else ". " + n.place.detail))
+            list.addItem(Row.Builder().setTitle(n.place.name).addText((if (i == 0 && l.size > 1) "Best pick. " else "") + n.offText() + (if (n.place.detail.isEmpty()) "" else ". " + n.where()))
                 .setImage(icon(kindIcon(kind)), Row.IMAGE_TYPE_ICON).setOnClickListener {
                     val old = TripEngine.addFound(n.place, kind, own)
                     CarToast.makeText(carContext, if (old == null) "Added ${n.place.name}" else "${n.place.name} instead of $old", CarToast.LENGTH_SHORT).show()

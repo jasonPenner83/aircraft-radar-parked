@@ -41,6 +41,9 @@ object Search {
             else -> "Adds about ${Math.round(addsMin)} min"
         } + if (pump != null) ", $pump next door" else ""
 
+        /** The street and town, without the province and country. */
+        fun where() = place.detail.split(", ").take(2).joinToString(", ")
+
         /** Gas next door is worth a small detour: it saves a separate stop. */
         val cost get() = (addsMin ?: (offKm * 2)) - if (pump != null) 4 else 0
     }
