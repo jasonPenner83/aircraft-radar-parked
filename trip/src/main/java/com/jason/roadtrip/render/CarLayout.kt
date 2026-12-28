@@ -3,11 +3,19 @@ package com.jason.roadtrip.render
 import android.graphics.Canvas
 import android.graphics.Rect
 import android.graphics.RectF
+import com.jason.roadtrip.Trip
 import com.jason.roadtrip.TripEngine
 import com.jason.roadtrip.core.LatLon
 
-/** Arranges the car screen: arrival on top, pace on the left, timeline along the bottom, map in the rest. */
+/**
+ * Arranges the car screen. Normally that's a full map the way Google Maps has it: the turn at the top left,
+ * the arrival and the speed at the bottom. [details] swaps in the weather timeline and the pace panel.
+ */
 class CarLayout(private val ren: TripRenderer) {
+    /** Weather along the way and what the speed is worth, instead of the plain map. */
+    var details = false
+    /** The whole route on the plain map, instead of the truck. */
+    var overview = false
     /** Follow the truck closely, or show everything still ahead. */
     var follow = false
     /** Show the whole route even though a turn is close. */
@@ -40,6 +48,7 @@ class CarLayout(private val ren: TripRenderer) {
             else ren.message(c, area, "No trip planned", "Search here, or plan it in Road Trip on your phone")
             return
         }
+        if (!details) return maps(c, w, h, area, g, d, e, t)
         val guiding = e.guiding
         val close = e.closeUp()
         if (!close) wide = false
@@ -65,14 +74,7 @@ class CarLayout(private val ren: TripRenderer) {
                 val ahead = (0..8).map { t.route.pointAt((e.kmNow + it * 5).coerceAtMost(t.route.totalKm)) }
                 ren.cam.fit(ahead + e.here!!, inner, w, h, ren.tileSize(), 13.0)
             } else {
-                val from = t.route.index(e.kmNow)
-                val pts = t.route.pts
-                val step = ((pts.size - from) / 400).coerceAtLeast(1)
-                val some = ArrayList<LatLon>()
-                for (i in from until pts.size step step) some += pts[i]
-                some += pts.last()
-                e.here?.let { some += it }
-                ren.cam.fit(some, inner, w, h, ren.tileSize())
+                ren.cam.fit(rest(e, t), inner, w, h, ren.tileSize())
             }
         }
         ren.map(c, w, h, map)
@@ -83,5 +85,51 @@ class CarLayout(private val ren: TripRenderer) {
         if (guiding) ren.turn(c, turn, e)
         val note = e.busy ?: if (e.wxNow) "Weather right now" else null
         if (note != null) ren.pill(c, map.left, map.top, note)
+    }
+
+    private fun maps(c: Canvas, w: Int, h: Int, area: RectF, g: Float, d: Float, e: TripEngine, t: Trip) {
+        val guiding = e.guiding
+        if (free && e.driving && System.currentTimeMillis() - freeAt > 20_000) free = false
+        val turn = RectF(area.left, area.top, area.left + 326 * d, area.top + 100 * d)
+        val two = e.arrivals() != null
+        val card = RectF(area.left, area.bottom - 74 * d, area.left + (if (two) 398 else 236) * d, area.bottom)
+        // Where nothing covers the map.
+        val open = RectF(if (guiding) turn.right else area.left, area.top, area.right, card.top)
+        val here = e.here
+        if (!free) {
+            if (e.driving && !overview && here != null) chase(e, here, open, w, h)
+            else ren.cam.fit(rest(e, t), RectF(open).apply { inset(30 * d, 26 * d) }, w, h, ren.tileSize())
+        }
+        ren.map(c, w, h, RectF(open.left, open.top, open.right, area.bottom))
+        ren.thick = if (e.driving && !overview) 1.6f else 1.1f
+        ren.route(c, w, h, e)
+        ren.thick = 1f
+        ren.eta(c, card, e)
+        if (e.driving) ren.speed(c, card.right + g, area.bottom, e)
+        if (guiding) ren.turnCard(c, turn, e)
+        val note = e.busy ?: if (e.wxNow) "Weather right now" else null
+        if (note != null) ren.pill(c, open.left + g, area.top, note)
+    }
+
+    /** Keeps the truck in view with most of the room ahead of it, closer in as a turn comes up or in town. */
+    private fun chase(e: TripEngine, here: LatLon, open: RectF, w: Int, h: Int) {
+        val next = if (e.guiding) e.nextTurn()?.let { it.km - e.kmNow } else null
+        val v = if (e.speed.isNaN()) 0.0 else e.speed
+        ren.cam.zoom = if (next != null && next < .5) 16.0 else if (v < 70 || (next != null && next < 2)) 15.0 else 13.0
+        val k = ren.cam.size(ren.tileSize())
+        val a = Math.toRadians(if (e.heading.isNaN()) 0.0 else e.heading)
+        val ahead = if (e.heading.isNaN()) 0f else .3f
+        val x = open.centerX() - Math.sin(a) * open.width() * ahead
+        val y = open.centerY() + Math.cos(a) * open.height() * ahead
+        ren.cam.x = Camera.wx(here.lon) + (w / 2f - x) / k
+        ren.cam.y = Camera.wy(here.lat) + (h / 2f - y) / k
+    }
+
+    /** Everything still to drive, thinned out. */
+    private fun rest(e: TripEngine, t: Trip): List<LatLon> {
+        val from = t.route.index(e.kmNow)
+        val pts = t.route.pts
+        val step = ((pts.size - from) / 400).coerceAtLeast(1)
+        return (from until pts.size step step).map { pts[it] } + pts.last() + listOfNotNull(e.here)
     }
 }

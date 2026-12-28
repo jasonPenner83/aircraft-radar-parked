@@ -54,9 +54,9 @@ class CarScreenTest {
         TripEngine.setForTest(t, Settings(tankL = 87.0), fuel, km, true, t.route.pointAt(km), kmh)
     }
 
-    private fun shot(name: String, w: Int = 800, h: Int = 415) {
+    private fun shot(name: String, w: Int = 800, h: Int = 415, details: Boolean = true) {
         val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        CarLayout(TripRenderer(TileStore(app) {})).draw(Canvas(b), w, h, MapScreen.safeArea(w, h, null, null), TripEngine)
+        CarLayout(TripRenderer(TileStore(app) {})).also { it.details = details }.draw(Canvas(b), w, h, MapScreen.safeArea(w, h, null, null), TripEngine)
         val f = File("build/shots/$name.png")
         f.parentFile!!.mkdirs()
         f.outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
@@ -80,6 +80,23 @@ class CarScreenTest {
         assertTrue(TripEngine.arrivals()!!.let { it.mine == it.limit })
         put(1.0, 60.0)
         assertNull(TripEngine.arrivals())
+    }
+
+    @Test fun drawsThePlainMap() {
+        put(60.0, 118.0); shot("map-far", details = false)
+        put(1.7, 52.0); shot("map-turn", details = false)
+        put(61.6, 108.0); shot("map-then", details = false)
+        put(60.0, 118.0); shot("map-wide", 1280, 720, false)
+        // Heading west, the truck sits to the right with the road ahead of it in view.
+        val r = Fake.trip(now).route
+        put(30.0, 100.0)
+        val at = now
+        for (i in 0..8) fix(r.pointAt(30.0 + i * .028), 100.0, at, 278f)
+        shot("map-west", details = false)
+        TripEngine.wallClock = { System.currentTimeMillis() / 1000 }
+        val t = ownStops(Fake.trip(now))
+        TripEngine.setForTest(t, Settings(tankL = 87.0), 87.0, 0.0, false, t.route.pointAt(0.0), Double.NaN)
+        shot("map-plan", details = false)
     }
 
     @Test fun drawsEveryState() {

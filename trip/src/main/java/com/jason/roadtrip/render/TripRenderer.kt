@@ -79,6 +79,8 @@ class TripRenderer(private val tiles: TileStore) {
     var edit = false
     /** Other ways to go, drawn under the route with a letter each. */
     var ways: List<Way> = emptyList()
+    /** Makes the route bolder, for a map that's close in. */
+    var thick = 1f
     private val tile get() = 256f * max(1f, dp * .9f)
 
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -277,7 +279,7 @@ class TripRenderer(private val tiles: TileStore) {
         p.style = Paint.Style.STROKE
         p.strokeCap = Paint.Cap.ROUND
         p.strokeJoin = Paint.Join.ROUND
-        p.strokeWidth = width * dp
+        p.strokeWidth = width * dp * thick
         p.color = color
         c.drawPath(path, p)
     }
@@ -414,6 +416,9 @@ class TripRenderer(private val tiles: TileStore) {
     }
 
     companion object {
+        private const val GREEN = 0xFF0E7A4E.toInt()
+        private const val GREEN_DARK = 0xFF0A5939.toInt()
+
         private fun rough(e: TripEngine) = e.trip?.report?.roads?.filter { it.risk != Risk.OK && it.to > e.kmNow }?.sortedBy { it.risk } ?: emptyList()
         private fun shut(e: TripEngine) = rough(e).filter { it.closed }
 
@@ -604,6 +609,104 @@ class TripRenderer(private val tiles: TileStore) {
             p.textAlign = Paint.Align.LEFT
             Icons.sky(c, wx.sky, wx.day, box.right - tw - 26 * dp, box.centerY(), 22 * dp)
         }
+    }
+
+    // ---- the plain map ----
+
+    /** The next turn on a green card: how far, which way, which road, and what follows right after. */
+    fun turnCard(c: Canvas, box: RectF, e: TripEngine) {
+        val t = e.trip ?: return
+        val l = e.turnsAhead()
+        val n = l.firstOrNull() ?: return
+        val km = n.km - e.kmNow
+        val sec = e.untilTurn(n.km)
+        l.getOrNull(1)?.takeIf { it.km - n.km < .5 }?.let {
+            val b = RectF(box.left, box.bottom - 14 * dp, box.right, box.bottom + 32 * dp)
+            fill(c, b, GREEN_DARK)
+            Icons.turn(c, it.move, b.left + 24 * dp, b.bottom - 16 * dp, 22 * dp, 0xFFFFFFFF.toInt(), GREEN_DARK)
+            text(15f, 0xFFFFFFFF.toInt(), false)
+            c.drawText(wrap("Then ${it.text.replaceFirstChar { x -> x.lowercase() }}", b.width() - 54 * dp, 1)[0], b.left + 44 * dp, b.bottom - 11 * dp, p)
+        }
+        fill(c, box, GREEN)
+        Icons.turn(c, n.move, box.left + 36 * dp, box.top + 36 * dp, 50 * dp, 0xFFFFFFFF.toInt(), GREEN)
+        val x = box.left + 72 * dp
+        text(29f, 0xFFFFFFFF.toInt(), true)
+        val dist = Turns.distance(km)
+        c.drawText(dist, x, box.top + 32 * dp, p)
+        val used = p.measureText(dist)
+        text(14f, 0xFFD3F0E1.toInt(), false)
+        fitText("${e.away(sec)} · ${e.time(e.now() + sec.toLong(), t.offsetAt(n.km))}", box.right - 10 * dp - x - used - 12 * dp)
+        p.textAlign = Paint.Align.RIGHT
+        c.drawText("${e.away(sec)} · ${e.time(e.now() + sec.toLong(), t.offsetAt(n.km))}", box.right - 10 * dp, box.top + 30 * dp, p)
+        p.textAlign = Paint.Align.LEFT
+        text(18f, 0xFFFFFFFF.toInt(), true)
+        var y = box.top + 58 * dp
+        for (s in wrap(n.text, box.right - 10 * dp - x, 2)) {
+            c.drawText(s, x, y, p)
+            y += 22 * dp
+        }
+    }
+
+    /** Time left, distance and arrival, planned stops included; tonight's bed counts as arriving. */
+    fun eta(c: Canvas, box: RectF, e: TripEngine) {
+        val t = e.trip ?: return
+        val pl = e.plan ?: return
+        fill(c, box, Ink.PANEL)
+        val bed = pl.stops.firstOrNull { it.night && it.km > e.kmNow }
+        val km = bed?.km ?: t.route.totalKm
+        val at = bed?.eta ?: pl.arrival
+        val off = t.offsetAt(km)
+        val x = box.left + 14 * dp
+        val room = 214 * dp
+        text(25f, if (pl.spare.let { it != null && it < 0 }) Ink.RED else Ink.GREEN, true)
+        val left = e.hm((at - if (e.driving) e.now() else pl.startEpoch).coerceAtLeast(0).toDouble())
+        c.drawText(left, x, box.top + 29 * dp, p)
+        text(17f, Ink.TEXT, false)
+        fitText("${(km - e.kmNow).toInt()} km · ${e.time(at, off)}", room)
+        c.drawText("${(km - e.kmNow).toInt()} km · ${e.time(at, off)}", x, box.top + 50 * dp, p)
+        text(12.5f, Ink.DIM, false)
+        c.drawText(wrap("to ${bed?.name ?: t.dest.name}", room, 1)[0], x, box.top + 66 * dp, p)
+        val a = e.arrivals() ?: return
+        val x2 = box.left + 246 * dp
+        p.color = Ink.LINE
+        c.drawRect(x2 - 14 * dp, box.top + 12 * dp, x2 - 13 * dp, box.bottom - 12 * dp, p)
+        for ((i, s) in listOf("Your speed" to a.mine, "At limit" to a.limit).withIndex()) {
+            val y = box.top + (31 + 25 * i) * dp
+            text(13f, Ink.DIM, false)
+            c.drawText(s.first, x2, y, p)
+            text(15f, Ink.TEXT, true)
+            c.drawText(e.time(s.second, off), x2 + 70 * dp, y, p)
+        }
+    }
+
+    /** The speed, and the limit on a sign beside it. Standing on [bottom], starting at [x]. */
+    fun speed(c: Canvas, x: Float, bottom: Float, e: TripEngine) {
+        val limit = e.trip?.route?.limitAt(e.kmNow) ?: Double.NaN
+        val v = if (e.speed.isNaN()) 0.0 else e.speed
+        val color = if (limit.isNaN() || v <= limit + 3) Ink.TEXT else if (v > limit + 15) Ink.RED else Ink.AMBER
+        val b = RectF(x, bottom - 74 * dp, x + (if (limit.isNaN()) 78 else 136) * dp, bottom)
+        fill(c, b, Ink.PANEL)
+        p.textAlign = Paint.Align.CENTER
+        text(33f, color, true)
+        c.drawText(if (e.speed.isNaN()) "–" else "${Math.round(v)}", b.left + 39 * dp, b.top + 42 * dp, p)
+        text(12.5f, Ink.DIM, false)
+        c.drawText("km/h", b.left + 39 * dp, b.top + 60 * dp, p)
+        if (!limit.isNaN()) {
+            val s = RectF(b.left + 80 * dp, b.top + 9 * dp, b.right - 10 * dp, b.bottom - 9 * dp)
+            p.color = 0xFFFFFFFF.toInt()
+            c.drawRoundRect(s, 6 * dp, 6 * dp, p)
+            text(10f, 0xFF101820.toInt(), true)
+            c.drawText("MAX", s.centerX(), s.top + 16 * dp, p)
+            text(22f, 0xFF101820.toInt(), true)
+            c.drawText("${limit.toInt()}", s.centerX(), s.top + 40 * dp, p)
+        }
+        p.textAlign = Paint.Align.LEFT
+    }
+
+    private fun fill(c: Canvas, b: RectF, color: Int) {
+        p.style = Paint.Style.FILL
+        p.color = color
+        c.drawRoundRect(b, 12 * dp, 12 * dp, p)
     }
 
     fun message(c: Canvas, box: RectF, title: String, body: String) {

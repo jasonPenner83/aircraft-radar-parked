@@ -44,7 +44,7 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
         if (buttons != buttonKey()) invalidate()
     }
 
-    private fun buttonKey() = "${TripEngine.trip != null} ${TripEngine.driving} ${TripEngine.guide} ${TripEngine.held}"
+    private fun buttonKey() = "${TripEngine.trip != null} ${TripEngine.driving} ${TripEngine.guide} ${TripEngine.held} ${layout.details}"
 
     init {
         lifecycle.addObserver(this)
@@ -73,17 +73,26 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
             strip.addAction(Action.Builder().setIcon(icon(R.drawable.ic_list)).setTitle("Ahead")
                 .setOnClickListener { screenManager.push(AheadScreen(carContext)) }.build())
             val talking = TripEngine.guide == Guide.VOICE && !TripEngine.held
-            if (TripEngine.driving) strip.addAction(Action.Builder().setIcon(icon(if (talking) R.drawable.ic_voice else R.drawable.ic_mute)).setOnClickListener {
+            if (TripEngine.driving && !layout.details) strip.addAction(Action.Builder().setIcon(icon(if (talking) R.drawable.ic_voice else R.drawable.ic_mute)).setOnClickListener {
                 TripEngine.setGuide(if (talking) Guide.SILENT else Guide.VOICE)
                 toast(if (talking) "Directions are silent" else "Directions are spoken")
             }.build())
-            else strip.addAction(Action.Builder().setIcon(icon(R.drawable.ic_cloud)).setOnClickListener { toggleWeather(carContext) }.build())
-            strip.addAction(Action.Builder().setIcon(icon(R.drawable.ic_fuel)).setOnClickListener {
+            if (layout.details) strip.addAction(Action.Builder().setIcon(icon(R.drawable.ic_fuel)).setOnClickListener {
                 TripEngine.filledUp()
                 toast("Tank set to full")
             }.build())
+            // Weather and pace, or back to the map.
+            strip.addAction(Action.Builder().setIcon(icon(if (layout.details) R.drawable.ic_nav else R.drawable.ic_cloud)).setOnClickListener {
+                layout.details = !layout.details
+                layout.free = false
+                redrawSoon()
+                invalidate()
+            }.build())
         }
-        strip.addAction(Action.Builder().setIcon(icon(R.drawable.ic_search))
+        // Four buttons at most. Before leaving, the weather view can switch between now and on arrival.
+        if (has && layout.details && !TripEngine.driving) strip.addAction(Action.Builder().setIcon(icon(R.drawable.ic_cloud))
+            .setOnClickListener { toggleWeather(carContext) }.build())
+        else strip.addAction(Action.Builder().setIcon(icon(R.drawable.ic_search))
             .setOnClickListener { screenManager.push(if (TripEngine.trip != null) MenuScreen(carContext) else FindScreen(carContext)) }.build())
 
         val map = ActionStrip.Builder()
@@ -91,7 +100,9 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
             .addAction(Action.Builder().setIcon(icon(R.drawable.ic_minus)).setOnClickListener { zoom(-1.0) }.build())
             .addAction(Action.Builder().setIcon(icon(R.drawable.ic_route)).setOnClickListener {
                 // From a moved map, first go back to the whole route; after that, swap views.
-                if (TripEngine.closeUp()) layout.wide = !layout.wide && !layout.free
+                if (!layout.details) {
+                    if (!layout.free) layout.overview = !layout.overview
+                } else if (TripEngine.closeUp()) layout.wide = !layout.wide && !layout.free
                 else if (layout.free) layout.follow = false else layout.follow = !layout.follow
                 layout.free = false
                 redrawSoon()

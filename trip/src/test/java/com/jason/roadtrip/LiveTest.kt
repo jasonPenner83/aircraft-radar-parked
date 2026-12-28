@@ -95,6 +95,10 @@ class LiveTest {
             TripEngine.setForTest(t, Settings(), 70.0, km, true, r.pointAt(km), kmh)
             draw(name)
         }
+        for ((km, kmh, nm) in listOf(Triple(1.0, 45.0, "live-map-town"), Triple(150.0, 104.0, "live-map-highway"))) {
+            TripEngine.setForTest(t, Settings(), 70.0, km, true, r.pointAt(km), kmh)
+            draw(nm, true)
+        }
         assertTrue(r.turns.size > 5)
         assertTrue(f.pois.any { it.fuel })
         assertTrue(n > r.pts.size / 3)
@@ -132,7 +136,7 @@ class LiveTest {
         }
     }
 
-    private fun draw(name: String) {
+    private fun draw(name: String, show: Boolean = false) {
         val b = Bitmap.createBitmap(800, 415, Bitmap.Config.ARGB_8888)
         val lay = CarLayout(TripRenderer(TileStore(app) {}))
         val safe = MapScreen.safeArea(800, 415, null, null)
@@ -140,6 +144,8 @@ class LiveTest {
             lay.draw(Canvas(b), 800, 415, safe, TripEngine)
             Thread.sleep(700)
         }
+        // In the log too, where it can be looked at without downloading the build's files.
+        if (show) println("SHOT $name " + java.io.ByteArrayOutputStream().also { b.compress(Bitmap.CompressFormat.JPEG, 70, it) }.toByteArray().let { java.util.Base64.getEncoder().encodeToString(it) })
         val f = File("build/shots/$name.png")
         f.parentFile!!.mkdirs()
         f.outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
