@@ -191,6 +191,48 @@ class CarScreenTest {
         assertEquals(6, (com.jason.roadtrip.car.ThemeScreen(TestCarContext.createCarContext(app)).onGetTemplate() as ListTemplate).singleList!!.items.size)
     }
 
+    /** Winter 2026: Manitoba stays an hour ahead of Saskatchewan and Alberta all year. */
+    @Test fun saysWhichTimeZone() {
+        val z = com.jason.roadtrip.core.Zones
+        val dec = 1797000000L
+        assertEquals(-5 * 3600, z.offset("America/Winnipeg", dec)); assertEquals(-6 * 3600, z.offset("America/Regina", dec))
+        assertEquals(-6 * 3600, z.offset("America/Edmonton", dec)); assertEquals(-7 * 3600, z.offset("America/Vancouver", dec))
+        assertEquals(-5 * 3600, z.offset("America/Toronto", dec)); assertEquals(-4 * 3600, z.offset("America/Toronto", dec + 200 * 86400))
+        // The last winter with a change.
+        assertEquals(-6 * 3600, z.offset("America/Winnipeg", 1768500000L)); assertEquals(-7 * 3600, z.offset("America/Edmonton", 1768500000L))
+        assertNull(z.offset("Nowhere/Else", dec))
+        // Kirkella is in Manitoba and Fleming in Saskatchewan, 12 km on. Then Lloydminster's two sides, Kenora and Banff.
+        assertEquals("America/Winnipeg", z.at(LatLon(50.03, -101.36))); assertEquals("America/Regina", z.at(LatLon(50.08, -101.52)))
+        assertEquals("America/Regina", z.at(LatLon(53.28, -109.95))); assertEquals("America/Edmonton", z.at(LatLon(53.28, -110.05)))
+        assertNull(z.at(LatLon(49.77, -94.49))); assertNull(z.at(LatLon(51.18, -115.57))); assertNull(z.at(LatLon(48.2, -101.3)))
+
+        val base = dec
+        TripEngine.wallClock = { base }
+        val t = Fake.trip(base)
+        val end = t.route.totalKm
+        TripEngine.setForTest(t, Settings(tankL = 87.0), 87.0, 60.0, true, t.route.pointAt(60.0), 100.0)
+        // Leaving Manitoba: its own times are plain, the ones past the border say so.
+        assertNull(TripEngine.clocks())
+        assertFalse(TripEngine.timeAt(base, 100.0).endsWith("MB"))
+        assertTrue(TripEngine.timeAt(base, end).endsWith(" SK"))
+        assertEquals(-6 * 3600, t.offsetAt(end, base))
+        shot("zone-mb", details = false); shot("zone-mb-stops", details = false, side = CarLayout.Side.STOPS); shot("zone-mb-weather", details = false, side = CarLayout.Side.WEATHER)
+        shot("zone-mb-details")
+        val km = end - 60
+        TripEngine.setForTest(t, Settings(tankL = 87.0), 87.0, km, true, t.route.pointAt(km), 100.0)
+        val k = TripEngine.clocks()!!
+        println("CLOCKS ${k.here} | ${k.home}")
+        assertTrue(k.here.endsWith(" SK") && k.home.endsWith(" MB"))
+        assertFalse(TripEngine.timeAt(base, end).endsWith("SK"))
+        assertTrue(TripEngine.timeAt(base, 60.0).endsWith(" MB"))
+        assertEquals(k.home, Whereabouts.lines(TripEngine).first { it.name == "Home time" }.value)
+        assertEquals("Saskatchewan time, UTC−6", Whereabouts.lines(TripEngine).first { it.name == "Time zone" }.value)
+        shot("zone-sk", details = false); shot("zone-sk-info", details = false, side = CarLayout.Side.INFO)
+        shot("zone-sk-card", details = false, safe = android.graphics.Rect(0, 70, 545, 415)); shot("zone-sk-wide", 1280, 720, false)
+        TripEngine.setHome("America/Regina"); assertNull(TripEngine.clocks()); TripEngine.setHome("America/Winnipeg")
+        TripEngine.wallClock = { System.currentTimeMillis() / 1000 }
+    }
+
     @Test fun missingLimitsAreFetchedOnTheRoad() {
         val t = Fake.trip(now)
         val r = t.route
@@ -248,12 +290,12 @@ class CarScreenTest {
         put(60.0, 104.0)
         fun lines() = Whereabouts.lines(TripEngine).associate { it.name to it.value }
         Whereabouts.setForTest(null, Double.NaN, Double.NaN)
-        assertTrue(lines().getValue("Province").startsWith("Needs a signal"))
+        assertEquals("Manitoba", lines()["Province"])
         shot("info-bare", details = false, side = CarLayout.Side.INFO)
         Whereabouts.setForTest(com.jason.roadtrip.net.Region(TripEngine.here!!, "Saskatchewan", "Canada", sask, 570.0), 577.4, 4.0, "Trans-Canada Highway · SK 1", 60.0)
         val l = lines()
         println("INFO $l")
-        assertEquals("Saskatchewan", l["Province"])
+        assertEquals("Manitoba", l["Province"])
         assertEquals("104 km/h, limit 110", l["Speed"])
         assertEquals("Trans-Canada Highway · SK 1", l["Road"])
         val made = TripEngine.trip!!.route.turns
@@ -270,15 +312,16 @@ class CarScreenTest {
         // An unnamed ramp beside the highway, and the crossing road a little farther off.
         assertEquals("SK 1", router.parseRoadName("""[{"edges":[{"distance":20.0,"edge_info":{"names":["Grid 640"]}},{"distance":2.0,"edge_info":{}},{"distance":6.0,"edge_info":{"names":["SK 1"]}}]}]"""))
         assertEquals("577 m (1,894 ft)", l["Altitude"])
-        assertTrue(l.getValue("Time zone").endsWith("UTC−6"))
+        assertTrue(l["Time zone"], l.getValue("Time zone").startsWith("Manitoba time"))
         assertTrue(l.getValue("Position").contains("° N, ") && l.getValue("Position").endsWith("W  ±4 m"))
         shot("info", details = false, side = CarLayout.Side.INFO)
         shot("info-card", details = false, side = CarLayout.Side.INFO, safe = android.graphics.Rect(0, 70, 545, 415))
         // Without a height from GPS there's still the height of the ground.
         Whereabouts.setForTest(com.jason.roadtrip.net.Region(TripEngine.here!!, "Montana", "United States", java.time.ZoneId.of("America/Denver"), 970.0), Double.NaN, 4.0)
         assertEquals("970 m (3,182 ft)", lines()["Ground height"])
-        assertEquals("Montana, United States", lines()["State"])
-        TripEngine.setForTest(null, Settings(), 87.0, 0.0, false, LatLon(50.1, -101.2), 0.0)
+        TripEngine.setForTest(null, Settings(), 87.0, 0.0, false, LatLon(48.5, -106.5), 0.0)
+        assertTrue(lines().getValue("State").startsWith("Montana, "))
+        assertTrue(lines().getValue("Time zone").startsWith("Mountain time"))
         shot("info-empty", details = false, side = CarLayout.Side.INFO)
         val (zone, high) = com.jason.roadtrip.net.Region.sky("""{"elevation":577.0,"timezone":"America/Regina","current":{}}""")
         assertEquals(sask, zone); assertEquals(577.0, high, .1)
@@ -848,7 +891,7 @@ class CarScreenTest {
 
     @Test fun parkingForTheNightPausesTheDriveAndMorningCarriesOn() {
         // 11:30 PM local: the wait runs past 1 AM, which must not push the start to the next day.
-        val off = Fake.trip(now).offsetAt(290.0)
+        val off = Fake.trip(now).offsetAt(290.0, TripEngine.now())
         val base = Math.floorDiv(now + off, 86400L) * 86400 - off + 23 * 3600 + 1800
         TripEngine.wallClock = { base }
         val f = Fake.trip(base)

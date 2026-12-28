@@ -36,6 +36,7 @@ import android.widget.TextView
 import android.widget.Toast
 import com.jason.roadtrip.core.Geo
 import com.jason.roadtrip.core.LatLon
+import com.jason.roadtrip.core.Zones
 import com.jason.roadtrip.render.letter
 import com.jason.roadtrip.net.Router
 import com.jason.roadtrip.core.Way
@@ -328,7 +329,7 @@ class MainActivity : Activity() {
         if (edit) return if (ways != null) wayList(t, ways!!) else editor(t)
         val total = t.route.totalKm - e.kmNow
         body.addView(label(t.dest.name, 24f, Ink.TEXT, true))
-        body.addView(label("Arrive ${e.time(p.arrival, t.offsetAt(t.route.totalKm))}", 18f, Ink.TEXT).pad(0, 2, 0, 0))
+        body.addView(label("Arrive ${e.timeAt(p.arrival, t.route.totalKm)}", 18f, Ink.TEXT).pad(0, 2, 0, 0))
         val nights = p.stops.filter { it.night }
         val road = (p.arrival - p.startEpoch - nights.sumOf { it.minutes * 60L }).toDouble()
         val sleep = if (nights.isEmpty()) "" else " and ${if (nights.size == 1) "a night" else "${nights.size} nights"} on the way"
@@ -370,7 +371,7 @@ class MainActivity : Activity() {
         ).pad(0, 8, 0, 0))
         body.addView(row(
             button("Add a stop", false) { addDialog() },
-            button(if (t.arriveBy > 0) "By ${e.time(t.arriveBy, t.offsetAt(t.route.totalKm))}" else "Arrive by…", false) { arriveDialog() },
+            button(if (t.arriveBy > 0) "By ${e.timeAt(t.arriveBy, t.route.totalKm)}" else "Arrive by…", false) { arriveDialog() },
         ).pad(0, 8, 0, 0))
         body.addView(row(
             button("Directions: ${if (e.held) "paused" else e.guide.label}", false) { guideDialog() },
@@ -381,7 +382,7 @@ class MainActivity : Activity() {
         fuelText()?.let { body.addView(label(it, 13f, Ink.DIM).pad(0, 0, 0, 12)) }
         Ahead.spareText(p)?.let { spare ->
             val leave = p.leaveBy?.takeIf { !e.driving && it > e.now() }
-                ?.let { " Leave by ${e.time(it, t.offsetAt(e.kmNow))} to keep half an hour in hand." } ?: ""
+                ?.let { " Leave by ${e.timeAt(it, e.kmNow)} to keep half an hour in hand." } ?: ""
             body.addView(note("$spare.$leave", if ((p.spare ?: 0) < 0) Ink.RED else Ink.GREEN))
         }
 
@@ -420,7 +421,7 @@ class MainActivity : Activity() {
         val shut = r.roads.count { it.closed && it.to > e.kmNow }
         return listOfNotNull(
             if (shut > 0) "${if (shut == 1) "A closure is" else "$shut closures are"} reported on your route. Check 511 for the detour; this route doesn't avoid it." else null,
-            "Roads at ${e.time(r.at, t.offsetAt(e.kmNow))}: ${r.summary(e.kmNow, t.route.totalKm)}.",
+            "Roads at ${e.timeAt(r.at, e.kmNow)}: ${r.summary(e.kmNow, t.route.totalKm)}.",
             if (r.missing.isEmpty()) null else "No current report from ${r.missing.joinToString(" or ")}, so check 511 there." + if ("Saskatchewan" in r.missing && e.saskKey.isEmpty()) " A free key in Settings adds Saskatchewan." else "",
             if (e.later()) "Check again before you leave." else null,
         ).joinToString(" ")
@@ -868,10 +869,18 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle(i.name).setItems(opts.map { it.first }.toTypedArray()) { _, w -> opts[w].second() }.show()
     }
 
+    /** The clock at home, shown beside the local one when they differ. */
+    private fun homeDialog() {
+        AlertDialog.Builder(this).setTitle("Home time").setItems(Zones.homes.map { Zones.name(it) }.toTypedArray()) { _, w ->
+            TripEngine.setHome(Zones.homes[w])
+            toast("Home is on ${Zones.name(Zones.homes[w])}")
+        }.show()
+    }
+
     /** The time picked is local time at the destination. */
     private fun arriveDialog() {
         val t = TripEngine.trip ?: return
-        val zone = java.time.ZoneOffset.ofTotalSeconds(t.offsetAt(t.route.totalKm))
+        val zone = java.time.ZoneOffset.ofTotalSeconds(t.offsetAt(t.route.totalKm, TripEngine.plan?.arrival ?: TripEngine.now()))
         val at = java.time.Instant.ofEpochSecond(if (t.arriveBy > 0) t.arriveBy else TripEngine.plan?.arrival ?: TripEngine.now()).atOffset(zone)
         AlertDialog.Builder(this).setTitle("Be in ${t.dest.name} by")
             .setItems(arrayOf("Pick a day and time (${t.dest.name} time)", "No set time")) { _, w ->
@@ -905,6 +914,7 @@ class MainActivity : Activity() {
             }
         }
         fun n(d: Double) = if (d == Math.floor(d)) d.toInt().toString() else d.toString()
+        box.addView(button("Home time: ${Zones.name(TripEngine.homeZone).removeSuffix(" time")}", false) { homeDialog() })
         val looks = com.jason.roadtrip.render.Theme.entries
         box.addView(button("Truck screen theme: ${TripEngine.theme.label}", false) {
             AlertDialog.Builder(this).setTitle("Truck screen theme").setItems(looks.map { "${it.label}\n${it.detail}" }.toTypedArray()) { _, w ->

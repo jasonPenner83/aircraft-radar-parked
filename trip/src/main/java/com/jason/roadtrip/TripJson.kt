@@ -46,7 +46,7 @@ object TripJson {
             }))
             .put("towns", JSONArray(t.towns.map { JSONArray().put(it.km).put(it.offKm).put(it.name).put(it.rank) }))
             .put("wx", JSONArray(t.wx.map { w ->
-                JSONObject().put("km", w.km).put("name", w.name).put("off", w.utcOffsetSec)
+                JSONObject().put("km", w.km).put("name", w.name).put("off", w.utcOffsetSec).put("zone", w.zone)
                     .put("t", JSONArray(w.times.toList()))
                     .put("h", JSONArray(w.hours.map { h ->
                         if (h == null) JSONObject.NULL else JSONArray().put(h.code).put(h.tempC).put(h.feelsC).put(h.snowCm)

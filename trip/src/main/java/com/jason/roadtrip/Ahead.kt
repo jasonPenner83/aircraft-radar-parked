@@ -41,7 +41,7 @@ object Ahead {
             if (km >= 2) "for ${km.toInt()} km" else null,
         ).joinToString(" ").replaceFirstChar { it.uppercase() }
         if (r.updated > 0) bits += "Reported " + if (r.updated % 86400 == 0L) java.time.LocalDate.ofEpochDay(r.updated / 86400).format(java.time.format.DateTimeFormatter.ofPattern("MMM d", java.util.Locale.CANADA)).replace(".", "")
-            else e.time(r.updated, t.offsetAt(r.from))
+            else e.timeAt(r.updated, r.from)
         return bits.filter { it.isNotEmpty() }.joinToString(". ") + "."
     }
 
@@ -68,7 +68,7 @@ object Ahead {
             }
         }
         return out.sortedBy { it.first }.map { (km, name) ->
-            val time = e.time(p.etaAt(km), t.offsetAt(km))
+            val time = e.timeAt(p.etaAt(km), km)
             Spot(km, name, time, "Around $time, in ${(km - e.kmNow).toInt()} km")
         }
     }
@@ -77,7 +77,7 @@ object Ahead {
     fun shareText(e: TripEngine): String? {
         val t = e.trip ?: return null
         val p = e.plan ?: return null
-        val at = e.time(p.arrival, t.offsetAt(t.route.totalKm))
+        val at = e.timeAt(p.arrival, t.route.totalKm)
         return if (e.driving) "On my way to ${t.dest.name}, ${(t.route.totalKm - e.kmNow).toInt()} km to go. I should be there around $at."
         else "I'm driving to ${t.dest.name} and should be there around $at."
     }
@@ -103,16 +103,15 @@ object Ahead {
         val t = e.trip ?: return emptyList()
         val p = e.plan ?: return emptyList()
         val out = ArrayList<Item>()
-        val off = { km: Double -> t.offsetAt(km) }
         for (s in p.stops) {
             if (s.km < e.kmNow) continue
-            val time = e.time(s.eta, off(s.km))
+            val time = e.timeAt(s.eta, s.km)
             val name = listOf(s.name, s.town).filter { it.isNotEmpty() }.joinToString(", ")
             if (s.night) {
                 val go = s.eta + s.minutes * 60L
                 val am = t.wxNear(s.km)?.at(go)
                 out += Item(Kind.NIGHT, s.km, time, name, "$time  Sleep ${if (t.towns.any { it.name == s.name }) "in" else "at"} $name",
-                    "In ${(s.km - e.kmNow).toInt()} km, ${s.arrivePct}% fuel left.${fill(e, s)} Leave ${e.time(go, off(s.km))}" +
+                    "In ${(s.km - e.kmNow).toInt()} km, ${s.arrivePct}% fuel left.${fill(e, s)} Leave ${e.timeAt(go, s.km)}" +
                         (if (am != null) ", ${wxText(am)}" else ""), t.wxNear(s.km)?.at(s.eta), LatLon(s.lat, s.lon), own = StopKind.NIGHT)
                 continue
             }
@@ -135,14 +134,14 @@ object Ahead {
             // The route goes right up to a planned stop: one line is enough.
             if (p.stops.any { it.lat == v.lat && it.lon == v.lon }) continue
             val eta = p.etaAt(v.km)
-            val time = e.time(eta, off(v.km))
+            val time = e.timeAt(eta, v.km)
             out += Item(Kind.STOP, v.km, time, v.name, "$time  ${v.name}", "Your stop, in ${(v.km - e.kmNow).toInt()} km",
                 t.wxNear(v.km)?.at(eta), LatLon(v.lat, v.lon), own = StopKind.PASS)
         }
         for (r in t.report?.roads ?: emptyList()) {
             if (r.risk == Risk.OK || r.to < e.kmNow) continue
             val at = maxOf(r.from, e.kmNow)
-            val time = e.time(p.etaAt(at), off(at))
+            val time = e.timeAt(p.etaAt(at), at)
             out += Item(Kind.ROAD, at, time, roadTitle(r), "$time  ${roadTitle(r)}", roadText(e, r), null, null, road = r)
         }
         for ((i, w) in t.wx.withIndex()) {
@@ -152,7 +151,7 @@ object Ahead {
         val at = p.arrival
         val last = t.wx.lastOrNull()
         val x = last?.at(at)
-        val time = e.time(at, off(t.route.totalKm))
+        val time = e.timeAt(at, t.route.totalKm)
         val dark = if (x != null && !x.day) " You'll arrive in the dark." else ""
         val detail = if (x == null) "Too far ahead for a forecast" else "${wxText(x)}. ${last.outlook(at)}.$dark"
         val spare = spareText(p)?.let { "$it. " } ?: ""
@@ -195,19 +194,19 @@ object Ahead {
         val p = e.plan ?: return emptyList()
         val out = ArrayList<WxLine>()
         for (s in p.stops) if (s.km > e.kmNow)
-            out += WxLine(s.km, s.name.ifEmpty { s.town.ifEmpty { s.kind } }, e.time(s.eta, t.offsetAt(s.km)), t.wxNear(s.km)?.at(s.eta), s, null)
+            out += WxLine(s.km, s.name.ifEmpty { s.town.ifEmpty { s.kind } }, e.timeAt(s.eta, s.km), t.wxNear(s.km)?.at(s.eta), s, null)
         for (w in warnings(e)) {
             val at = maxOf(w.from, e.kmNow)
-            out += WxLine(at, w.wx.label, e.time(p.etaAt(at), t.offsetAt(at)), w.wx, null, w)
+            out += WxLine(at, w.wx.label, e.timeAt(p.etaAt(at), at), w.wx, null, w)
         }
         out.sortBy { it.km }
         val end = t.route.totalKm
-        return out + WxLine(end, t.dest.name, e.time(p.arrival, t.offsetAt(end)), t.wx.lastOrNull()?.at(p.arrival), null, null)
+        return out + WxLine(end, t.dest.name, e.timeAt(p.arrival, end), t.wx.lastOrNull()?.at(p.arrival), null, null)
     }
 
     private fun weather(e: TripEngine, w: WxPoint, eta: Long): Item? {
         val x = w.at(eta) ?: return null
-        val time = e.time(eta, w.utcOffsetSec)
+        val time = e.timeAt(eta, w.km)
         val now = w.at(e.now())?.let { if (it.label != x.label) " (now ${it.label.lowercase()}, ${it.temp})" else "" } ?: ""
         return Item(Kind.WEATHER, w.km, time, w.name, "$time  ${w.name}", wxText(x) + now, x, null)
     }

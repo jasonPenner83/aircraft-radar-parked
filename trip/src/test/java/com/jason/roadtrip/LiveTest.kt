@@ -82,8 +82,8 @@ class LiveTest {
         println("WARNINGS ${TripEngine.plan!!.warnings}")
         Ahead.forPhone(TripEngine).forEach { println("PHONE ${it.title} | ${it.detail}") }
         // Six days out, one night on the way, due at 3 PM local on the second day.
-        val off = t.offsetAt(0.0)
-        val offEnd = t.offsetAt(r.totalKm)
+        val off = t.offsetAt(0.0, TripEngine.now())
+        val offEnd = t.offsetAt(r.totalKm, TripEngine.now())
         val day = Math.floorDiv(now + off, 86400L) * 86400 + 6 * 86400L
         val via = Via(bed.name, bed.lat, bed.lon, true, mid.km, kind = StopKind.NIGHT)
         for (h in listOf(7, 9, 12)) {
@@ -91,7 +91,7 @@ class LiveTest {
             val by = day + 86400 - offEnd + 15 * 3600
             TripEngine.setForTest(Trip(dest, go, r, f.pois, f.towns, wx, now, vias = listOf(via), arriveBy = by), Settings(), 136.0, 0.0, false, wpg, Double.NaN)
             val p = TripEngine.plan!!
-            println("PHONE == leave $h:00, offsets $off/${t.offsetAt(mid.km)}/$offEnd, spare ${p.spare!! / 60} min, fuel ${p.fuelUsedL.toInt()} L, ${p.warnings}")
+            println("PHONE == leave $h:00, offsets $off/${t.offsetAt(mid.km, TripEngine.now())}/$offEnd, spare ${p.spare!! / 60} min, fuel ${p.fuelUsedL.toInt()} L, ${p.warnings}")
             Ahead.forPhone(TripEngine).forEach { println("PHONE ${it.title} | ${it.detail}") }
             assertTrue(p.stops.count { it.night } == 1)
             assertTrue(p.arrival <= by)
@@ -149,6 +149,8 @@ class LiveTest {
             assertTrue(back.totalSec < w.route.totalSec + 120 && Math.abs(back.totalKm - w.route.totalKm) < w.route.totalKm * .03)
             assertTrue((all - w).none { Ways.same(back, it.route) })
         } }
+        // Whether the forecasts know that Manitoba stopped changing its clocks.
+        TripEngine.trip?.wx?.forEach { println("LIVE zone km ${it.km.toInt()} ${it.zone} ${it.utcOffsetSec / 3600}") }
         for (p in listOf(LatLon(49.9, -101.3), LatLon(50.4, -102.6), LatLon(51.2, -110.4), LatLon(48.5, -106.5)))
             com.jason.roadtrip.net.Region.at(p, null).let { println("LIVE region $p ${it?.name} ${it?.country} ${it?.zone} ${it?.ground}") }
         for (p in listOf(LatLon(49.9728, -98.29), LatLon(50.4452, -104.6189), LatLon(49.8951, -97.1384)))

@@ -6,11 +6,10 @@ import android.location.altitude.AltitudeConverter
 import android.os.Build
 import com.jason.roadtrip.core.Geo
 import com.jason.roadtrip.core.LatLon
+import com.jason.roadtrip.core.Zones
 import com.jason.roadtrip.net.Region
 import com.jason.roadtrip.net.Router
-import java.time.Instant
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.abs
@@ -117,11 +116,13 @@ object Whereabouts {
     fun lines(e: TripEngine): List<Line> {
         val p = e.here
         val r = region
-        val zone = r?.zone ?: ZoneId.systemDefault()
-        val at = Instant.ofEpochSecond(e.now()).atZone(zone)
+        // On the prairies the borders are known without a signal.
+        val known = p?.let { Zones.at(it) } ?: r?.zone?.id
+        val off = (known ?: ZoneId.systemDefault().id).let { Zones.offset(it, e.now()) } ?: 0
+        val prov = p?.let { Zones.at(it) }?.let { Zones.name(it).removeSuffix(" time") }
         val far = if (r != null && p != null) Geo.km(r.at, p) else 0.0
         val height = if (!altitude.isNaN()) altitude else r?.ground ?: Double.NaN
-        return listOf(
+        return listOfNotNull(
             Line("Position", if (p == null) "Waiting for GPS" else "${degrees(p.lat, "N", "S")}, ${degrees(p.lon, "E", "W")}" +
                 (if (accuracy.isNaN()) "" else "  ±${accuracy.roundToInt()} m")),
             Line("Road", roadNow(e)),
@@ -129,15 +130,17 @@ object Whereabouts {
             Line("Track", if (e.heading.isNaN()) "Shows once you're moving" else track(e.heading)),
             Line(if (altitude.isNaN() && !height.isNaN()) "Ground height" else "Altitude",
                 if (height.isNaN()) "No reading" else String.format(Locale.CANADA, "%,d m (%,d ft)", height.roundToInt(), (height / .3048).roundToInt())),
-            Line(if (r?.country == "United States") "State" else "Province", when {
+            Line(if (prov == null && r?.country == "United States") "State" else "Province", when {
+                prov != null -> prov
                 r == null -> if (asking) "Looking it up" else "Needs a signal to look up"
                 r.name.isEmpty() -> r.country.ifEmpty { "Unknown" }
                 far > 10 -> "${r.name}, as of ${far.roundToInt()} km ago"
                 r.country.isEmpty() || r.country == "Canada" -> r.name
                 else -> "${r.name}, ${r.country}"
             }),
-            Line("Time zone", at.format(DateTimeFormatter.ofPattern("zzzz", Locale.CANADA)) + ", UTC" + offset(at.offset.totalSeconds) + if (r?.zone == null) " (phone)" else ""),
-            Line("Local time", e.time(e.now(), at.offset.totalSeconds)),
+            Line("Time zone", (known?.let { Zones.name(it) } ?: "From the phone") + ", " + Zones.utc(off)),
+            Line("Local time", e.time(e.now(), off)),
+            e.clocks()?.let { Line("Home time", it.home) },
         )
     }
 
@@ -147,11 +150,6 @@ object Whereabouts {
         val n = Math.floorMod(d.roundToInt(), 360)
         val names = listOf("north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest")
         return String.format(Locale.US, "%03d° %s", if (n == 0) 360 else n, names[Math.floorMod(((d + 22.5) / 45).toInt(), 8)])
-    }
-
-    private fun offset(sec: Int): String {
-        val m = abs(sec) / 60
-        return (if (sec < 0) "−" else "+") + (m / 60) + if (m % 60 == 0) "" else ":%02d".format(m % 60)
     }
 
     internal fun setForTest(r: Region?, height: Double, acc: Double, on: String? = null, km: Double = 0.0) {

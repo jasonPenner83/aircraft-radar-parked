@@ -14,6 +14,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import com.jason.roadtrip.TripEngine
 import com.jason.roadtrip.core.Move
+import com.jason.roadtrip.core.Zones
 import java.util.TimeZone
 
 /**
@@ -65,19 +66,19 @@ class CarNav(ctx: CarContext) : DefaultLifecycleObserver {
             val e = TripEngine
             val t = e.trip ?: return null
             val p = e.plan ?: return null
-            fun estimate(km: Double, sec: Double, at: Long) = TravelEstimate.Builder(
+            fun estimate(km: Double, sec: Double, at: Long, there: Double) = TravelEstimate.Builder(
                 if (km >= 1) Distance.create(km, Distance.UNIT_KILOMETERS_P1) else Distance.create(km * 1000, Distance.UNIT_METERS),
-                DateTimeWithZone.create(at * 1000, TimeZone.getDefault()),
+                DateTimeWithZone.create(at * 1000, t.offsetAt(there, at), t.zoneAt(there)?.let { Zones.short(it, at) }?.ifEmpty { null } ?: TimeZone.getDefault().id),
             ).setRemainingTimeSeconds(sec.toLong().coerceAtLeast(0)).build()
             val b = Trip.Builder()
             e.nextTurn()?.let { n ->
                 val sec = e.untilTurn(n.km)
                 val step = Step.Builder(n.text).setManeuver(Maneuver.Builder(type(n.move)).build())
                 if (n.road.isNotEmpty()) step.setRoad(n.road)
-                b.addStep(step.build(), estimate((n.km - e.kmNow).coerceAtLeast(0.0), sec, e.now() + sec.toLong()))
+                b.addStep(step.build(), estimate((n.km - e.kmNow).coerceAtLeast(0.0), sec, e.now() + sec.toLong(), n.km))
             }
             return b.addDestination(Destination.Builder().setName(t.dest.name).build(),
-                estimate((t.route.totalKm - e.kmNow).coerceAtLeast(0.0), (p.arrival - e.now()).toDouble(), p.arrival)).build()
+                estimate((t.route.totalKm - e.kmNow).coerceAtLeast(0.0), (p.arrival - e.now()).toDouble(), p.arrival, t.route.totalKm)).build()
         }
 
         private fun type(m: Move) = when (m) {

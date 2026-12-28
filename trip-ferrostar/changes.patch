@@ -42,7 +42,7 @@ diff -ruN a/main/AndroidManifest.xml b/main/AndroidManifest.xml
 diff -ruN a/main/java/com/jason/roadtrip/MainActivity.kt b/main/java/com/jason/roadtrip/MainActivity.kt
 --- a/main/java/com/jason/roadtrip/MainActivity.kt
 +++ b/main/java/com/jason/roadtrip/MainActivity.kt
-@@ -292,7 +292,7 @@
+@@ -293,7 +293,7 @@
          if (e.guiding) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
          else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
          // Rebuild the list only when something in it changed, not on every GPS fix.
@@ -51,8 +51,8 @@ diff -ruN a/main/java/com/jason/roadtrip/MainActivity.kt b/main/java/com/jason/r
          if (key == lastKey) return
          lastKey = key
          body.removeAllViews()
-@@ -373,7 +373,7 @@
-             button(if (t.arriveBy > 0) "By ${e.time(t.arriveBy, t.offsetAt(t.route.totalKm))}" else "Arrive by…", false) { arriveDialog() },
+@@ -374,7 +374,7 @@
+             button(if (t.arriveBy > 0) "By ${e.timeAt(t.arriveBy, t.route.totalKm)}" else "Arrive by…", false) { arriveDialog() },
          ).pad(0, 8, 0, 0))
          body.addView(row(
 -            button("Directions: ${if (e.held) "paused" else e.guide.label}", false) { guideDialog() },
@@ -60,7 +60,7 @@ diff -ruN a/main/java/com/jason/roadtrip/MainActivity.kt b/main/java/com/jason/r
              button("Share my ETA", false) { shareEta() },
          ).pad(0, 8, 0, 0))
          body.addView(button("Info: road, position, altitude, time zone", false) { infoDialog() },
-@@ -832,8 +832,37 @@
+@@ -833,8 +833,37 @@
      }
  
      private fun guideDialog() {
@@ -103,7 +103,7 @@ diff -ruN a/main/java/com/jason/roadtrip/MainActivity.kt b/main/java/com/jason/r
 diff -ruN a/main/java/com/jason/roadtrip/TripEngine.kt b/main/java/com/jason/roadtrip/TripEngine.kt
 --- a/main/java/com/jason/roadtrip/TripEngine.kt
 +++ b/main/java/com/jason/roadtrip/TripEngine.kt
-@@ -182,6 +182,8 @@
+@@ -188,6 +188,8 @@
      fun init(context: Context) {
          if (::app.isInitialized) return
          app = context.applicationContext
@@ -112,7 +112,7 @@ diff -ruN a/main/java/com/jason/roadtrip/TripEngine.kt b/main/java/com/jason/roa
          load()
      }
  
-@@ -462,7 +464,7 @@
+@@ -506,7 +508,7 @@
          val t = trip ?: return
          val start = if (driving) now() else maxOf(t.departEpoch, now())
          val fuel = if (later()) settings.tankL * startPct / 100 else if (fuelL.isNaN()) settings.tankL else fuelL
@@ -121,7 +121,7 @@ diff -ruN a/main/java/com/jason/roadtrip/TripEngine.kt b/main/java/com/jason/roa
              own(t), t.arriveBy, t.skips)
          lastPlan = now()
      }
-@@ -872,20 +874,22 @@
+@@ -917,20 +919,22 @@
              return
          }
          val r = t.route
@@ -147,7 +147,7 @@ diff -ruN a/main/java/com/jason/roadtrip/TripEngine.kt b/main/java/com/jason/roa
                  lastReroute = now()
                  offSince = 0
                  val km = kmNow
-@@ -925,7 +929,11 @@
+@@ -970,7 +974,11 @@
              }
          }
  
@@ -160,7 +160,7 @@ diff -ruN a/main/java/com/jason/roadtrip/TripEngine.kt b/main/java/com/jason/roa
          // With directions on, see the driver to the door; otherwise the last stretch is theirs.
          val left = r.totalKm - kmNow
          if (s.offKm < 0.5 && (left < .05 || (left < .5 && (!guiding || kmh < 4)))) {
-@@ -970,12 +978,20 @@
+@@ -1015,12 +1023,20 @@
          }
      }
  
@@ -234,7 +234,7 @@ diff -ruN a/main/java/com/jason/roadtrip/car/ListScreens.kt b/main/java/com/jaso
 diff -ruN a/main/java/com/jason/roadtrip/core/Geo.kt b/main/java/com/jason/roadtrip/core/Geo.kt
 --- a/main/java/com/jason/roadtrip/core/Geo.kt
 +++ b/main/java/com/jason/roadtrip/core/Geo.kt
-@@ -134,6 +134,9 @@
+@@ -150,6 +150,9 @@
      /** Turn-by-turn instructions in order; empty when the route came without them. */
      var turns: List<Turn> = emptyList()
  
@@ -271,10 +271,10 @@ diff -ruN a/main/java/com/jason/roadtrip/render/CarLayout.kt b/main/java/com/jas
          if (free && e.driving && System.currentTimeMillis() - freeAt > 20_000) free = false
          // As far from the top as from the side. Android Auto's buttons are at the other end of that row.
          // Next to the media card the buttons reach that far, so the turn moves down while they show.
-@@ -163,7 +163,7 @@
+@@ -170,7 +170,7 @@
          if (side == Side.INFO) ren.info(c, list, e)
          if (!alone) warned?.let { ren.warning(c, area.left, card.top - g, 326 * d, it, e) }
-         if (ren.cam.turn != 0f) ren.compass(c, area.right - 20 * d, credit - 36 * d)
+         if (ren.cam.turn != 0f) ren.compass(c, area.right - 20 * d, credit - (if (clocks != null && beside) 86 * d else 36 * d))
 -        val note = e.busy ?: if (e.wxNow) "Weather right now" else null
 +        val note = e.busy ?: com.jason.roadtrip.Gmaps.note ?: if (e.wxNow) "Weather right now" else null
          if (note != null) ren.pill(c, open.left + g, if (side != null) open.top + g else area.top, note)
@@ -283,7 +283,7 @@ diff -ruN a/main/java/com/jason/roadtrip/render/CarLayout.kt b/main/java/com/jas
 diff -ruN a/main/java/com/jason/roadtrip/render/TripRenderer.kt b/main/java/com/jason/roadtrip/render/TripRenderer.kt
 --- a/main/java/com/jason/roadtrip/render/TripRenderer.kt
 +++ b/main/java/com/jason/roadtrip/render/TripRenderer.kt
-@@ -542,11 +542,13 @@
+@@ -544,11 +544,13 @@
  
      /** The next turn: how far, how long, at what time, and what to do. */
      fun turn(c: Canvas, box: RectF, e: TripEngine) {
@@ -297,7 +297,7 @@ diff -ruN a/main/java/com/jason/roadtrip/render/TripRenderer.kt b/main/java/com/
          val bar = if (sec < 40) Ink.BAR_SOON else Ink.BAR
          fill(c, box, bar, if (Ink.theme == Theme.STANDARD) bar else Ink.CARD_END)
          if (box.width() < 460 * dp) return tallTurn(c, box, e, t, n, ahead.getOrNull(1), km, sec)
-@@ -583,6 +585,20 @@
+@@ -585,6 +587,20 @@
          }
      }
  
@@ -318,7 +318,7 @@ diff -ruN a/main/java/com/jason/roadtrip/render/TripRenderer.kt b/main/java/com/
      /** The same on a narrow screen: distance and time on top, the instruction across the full width. */
      private fun tallTurn(c: Canvas, box: RectF, e: TripEngine, t: Trip, n: Turn, after: Turn?, km: Double, sec: Double) {
          val top = box.top + 30 * dp
-@@ -663,6 +679,7 @@
+@@ -665,6 +681,7 @@
  
      /** The next turn on a green card: how far, which way, which road, and what follows right after. */
      fun turnCard(c: Canvas, box: RectF, e: TripEngine) {
@@ -326,7 +326,7 @@ diff -ruN a/main/java/com/jason/roadtrip/render/TripRenderer.kt b/main/java/com/
          val t = e.trip ?: return
          val l = e.turnsAhead()
          val n = l.firstOrNull() ?: return
-@@ -675,6 +692,9 @@
+@@ -677,6 +694,9 @@
              text(15f, Ink.ON_THEN, false)
              c.drawText(wrap("Then ${it.text.replaceFirstChar { x -> x.lowercase() }}", b.width() - 54 * dp, 1)[0], b.left + 44 * dp, b.bottom - 11 * dp, p)
          }

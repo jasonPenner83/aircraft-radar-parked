@@ -50,5 +50,5 @@ object Carry {
         return if (l.isEmpty()) l else out + l.last().moved(to.totalKm)
     }
 
-    private fun WxPoint.moved(km: Double) = WxPoint(km, name, utcOffsetSec, times, hours)
+    private fun WxPoint.moved(km: Double) = WxPoint(km, name, utcOffsetSec, times, hours, zone)
 }

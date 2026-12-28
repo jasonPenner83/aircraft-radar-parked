@@ -425,6 +425,7 @@ object Forecast {
                         wind.d(j, 0.0), gust.d(j, 0.0), day.d(j, 1.0) > 0.5,
                     )
                 },
+                o.str("timezone"),
             )
         }
     }

@@ -157,12 +157,19 @@ class CarLayout(private val ren: TripRenderer) {
         if (!alone) ren.eta(c, card, e)
         bar = if (alone) null else card
         if (e.driving && !alone) ren.speed(c, card.right + g, area.bottom, e)
+        // Beside the speed if there's room. Otherwise over the arrival on the left, where the truck never is.
+        val clocks = if (alone) null else e.clocks()
+        val beside = area.right - card.right - (if (e.driving) 136 * d + 2 * g else g) >= TripRenderer.CLOCKS * d
+        if (clocks != null) {
+            if (beside) ren.clocks(c, area.right, credit - 18 * d, clocks)
+            else ren.clocks(c, area.left + TripRenderer.CLOCKS * d, card.top - g - (if (warned != null) 58 * d else 0f), clocks)
+        }
         if (guiding) ren.turnCard(c, turn, e)
         if (side == Side.STOPS) ren.stopList(c, list, e)
         if (side == Side.WEATHER) ren.weatherList(c, list, e)
         if (side == Side.INFO) ren.info(c, list, e)
         if (!alone) warned?.let { ren.warning(c, area.left, card.top - g, 326 * d, it, e) }
-        if (ren.cam.turn != 0f) ren.compass(c, area.right - 20 * d, credit - 36 * d)
+        if (ren.cam.turn != 0f) ren.compass(c, area.right - 20 * d, credit - (if (clocks != null && beside) 86 * d else 36 * d))
         val note = e.busy ?: if (e.wxNow) "Weather right now" else null
         if (note != null) ren.pill(c, open.left + g, if (side != null) open.top + g else area.top, note)
     }

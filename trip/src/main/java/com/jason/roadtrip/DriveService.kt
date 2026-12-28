@@ -44,10 +44,10 @@ class DriveService : Service() {
         val e = TripEngine
         val t = e.trip
         val p = e.plan
-        val arrive = if (t != null && p != null) "Arrive ${e.time(p.arrival, t.offsetAt(t.route.totalKm))}" else "Fuel, break and weather reminders are on"
+        val arrive = if (t != null && p != null) "Arrive ${e.timeAt(p.arrival, t.route.totalKm)}" else "Fuel, break and weather reminders are on"
         val n = (if (e.guiding) e.nextTurn() else null) ?: return "Road Trip is following your drive" to arrive
         val sec = e.untilTurn(n.km)
-        return n.text to "In ${Turns.distance(n.km - e.kmNow)}, ${e.away(sec)}, at ${e.time(e.now() + sec.toLong(), t!!.offsetAt(n.km))}. $arrive."
+        return n.text to "In ${Turns.distance(n.km - e.kmNow)}, ${e.away(sec)}, at ${e.timeAt(e.now() + sec.toLong(), n.km)}. $arrive."
     }
 
     private fun ongoing(title: String, text: String): Notification = Notification.Builder(this, QUIET)

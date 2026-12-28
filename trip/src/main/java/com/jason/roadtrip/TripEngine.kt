@@ -27,6 +27,7 @@ import com.jason.roadtrip.core.Turn
 import com.jason.roadtrip.core.Turns
 import com.jason.roadtrip.core.Town
 import com.jason.roadtrip.core.WxPoint
+import com.jason.roadtrip.core.Zones
 import com.jason.roadtrip.net.Along
 import com.jason.roadtrip.net.Forecast
 import com.jason.roadtrip.net.Place
@@ -80,8 +81,13 @@ class Trip(
     ) = Trip(dest, departEpoch, route, pois, towns, wx, wxAt, gaps, vias, arriveBy, skips, report, start, id)
 
     fun wxNear(km: Double) = wx.minByOrNull { kotlin.math.abs(it.km - km) }
-    fun offsetAt(km: Double): Int =
-        wxNear(km)?.utcOffsetSec ?: java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()).div(1000)
+
+    /** The time zone that far along, or null when only the phone's own is known. */
+    fun zoneAt(km: Double): String? = com.jason.roadtrip.core.Zones.at(route.pointAt(km)) ?: wxNear(km)?.zone?.ifEmpty { null }
+
+    /** Seconds from UTC there, at the time of getting there. */
+    fun offsetAt(km: Double, epoch: Long): Int = zoneAt(km)?.let { com.jason.roadtrip.core.Zones.offset(it, epoch) }
+        ?: wxNear(km)?.utcOffsetSec ?: java.util.TimeZone.getDefault().getOffset(epoch * 1000).div(1000)
 }
 
 /** A reminder to put in front of the driver. */
@@ -1129,7 +1135,7 @@ object TripEngine {
     /** The driver's own stops that take time. Parking a little past the exact spot still counts as being there. */
     private fun own(t: Trip) = t.vias.filter { it.kind != StopKind.PASS }.map {
         val km = if (it.night && it.km <= kmNow && kmNow - it.km < NIGHT_KM) kmNow + 0.05 else it.km
-        Own(km, it.name, it.lat, it.lon, t.offsetAt(it.km), it.kind, settings.minutes(it.kind), Search.pumpBy(t.pois, it.lat, it.lon))
+        Own(km, it.name, it.lat, it.lon, t.offsetAt(it.km, now()), it.kind, settings.minutes(it.kind), Search.pumpBy(t.pois, it.lat, it.lon))
     }
 
     /** Where today's driving ends: the next night, or the destination. */
@@ -1297,6 +1303,7 @@ object TripEngine {
 
     private fun load() {
         saskKey = prefs.getString("sask", "") ?: ""
+        homeZone = prefs.getString("home", null) ?: homeZone
         Roads.key = saskKey
         var grown = 1.0
         runCatching {
@@ -1384,6 +1391,41 @@ object TripEngine {
         replan()
         pace = t?.let { Pace.of(it.route, km, kmh, it.route.limitAt(km), fuel, s, dayEnd()) }
         changed()
+    }
+
+    // ---- time zones ----
+
+    /** The zone the driver's own clock is in. */
+    var homeZone = "America/Winnipeg"; private set
+
+    fun setHome(zone: String) {
+        homeZone = zone
+        prefs.edit().putString("home", zone).apply()
+        changed()
+    }
+
+    /** The zone the truck is in right now. */
+    fun zoneHere(): String = here?.let { Zones.at(it) } ?: (if (driving) trip?.zoneAt(kmNow) else null) ?: java.util.TimeZone.getDefault().id
+
+    fun offsetHere(at: Long = now()): Int = Zones.offset(zoneHere(), at) ?: java.util.TimeZone.getDefault().getOffset(at * 1000).div(1000)
+
+    class Clocks(val here: String, val home: String)
+
+    /** Both clocks with their zones, or null while they agree. */
+    fun clocks(): Clocks? {
+        val at = now()
+        val home = Zones.offset(homeZone, at) ?: return null
+        val off = offsetHere(at)
+        if (home == off) return null
+        return Clocks("${time(at, off)} ${Zones.short(zoneHere(), at)}", "${time(at, home)} ${Zones.short(homeZone, at)}")
+    }
+
+    /** Local time [km] along the trip. It says which zone when that isn't the time where the truck is now. */
+    fun timeAt(epoch: Long, km: Double): String {
+        val t = trip ?: return time(epoch, offsetHere(epoch))
+        val off = t.offsetAt(km, epoch)
+        val zone = t.zoneAt(km)
+        return time(epoch, off) + if (off == offsetHere(epoch)) "" else " " + (if (zone == null) Zones.utc(off) else Zones.short(zone, epoch))
     }
 
     // ---- wording ----

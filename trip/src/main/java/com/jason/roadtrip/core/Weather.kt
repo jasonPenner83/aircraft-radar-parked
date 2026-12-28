@@ -83,8 +83,10 @@ class WxPoint(
     val utcOffsetSec: Int,
     val times: LongArray,
     val hours: List<Wx?>,
+    /** Such as America/Regina. Empty in trips saved by older versions. */
+    val zone: String = "",
 ) {
-    fun named(n: String) = WxPoint(km, n, utcOffsetSec, times, hours)
+    fun named(n: String) = WxPoint(km, n, utcOffsetSec, times, hours, zone)
 
     /** Forecast for the hour closest to [epochSec], or null when it's beyond the forecast. */
     fun at(epochSec: Long): Wx? {

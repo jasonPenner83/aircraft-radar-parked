@@ -391,7 +391,7 @@ class TripRenderer(private val tiles: TileStore) {
             val cx = x(km)
             text(12.5f, Ink.DIM, false)
             p.textAlign = Paint.Align.CENTER
-            c.drawText(e.time(at, w.utcOffsetSec).substringAfterLast("day ").let { short(it) }, cx, box.top + 17 * dp, p)
+            c.drawText(e.timeAt(at, km).substringAfterLast("day ").let { short(it) }, cx, box.top + 17 * dp, p)
             if (v == null) {
                 c.drawText("–", cx, box.top + 42 * dp, p)
                 continue
@@ -405,7 +405,7 @@ class TripRenderer(private val tiles: TileStore) {
     }
 
     /** "Wed 3:40 PM" reads better as "3:40 PM" in a narrow slot. */
-    private fun short(s: String) = s.split(" ").let { if (it.size == 3) it.drop(1).joinToString(" ") else s }
+    private fun short(s: String) = if (s.substringBefore(' ').contains(':')) s else s.substringAfter(' ')
 
     // ---- pace ----
 
@@ -469,6 +469,9 @@ class TripRenderer(private val tiles: TileStore) {
     companion object {
 
         private fun rough(e: TripEngine) = e.trip?.report?.roads?.filter { it.risk != Risk.OK && it.to > e.kmNow }?.sortedBy { it.risk } ?: emptyList()
+        /** How wide the two clocks are. */
+        const val CLOCKS = 152
+
         private fun shut(e: TripEngine) = rough(e).filter { it.closed }
 
         /** What to show when a turn is close: from here to a little past it. */
@@ -486,11 +489,10 @@ class TripRenderer(private val tiles: TileStore) {
         fun paceLines(pc: Pace?, e: TripEngine, pl: Itinerary): List<Pair<String, Int>> {
             val l = gainLines(pc, e, pl)
             val a = e.arrivals() ?: return l
-            val off = e.trip?.offsetAt(a.km) ?: return l
             // Right under the headline, so they're the last to go when the panel is short.
             return l.take(1) + listOf(
-                "Your speed ${e.time(a.mine, off)}" to Ink.TEXT,
-                "At the limit ${e.time(a.limit, off)}" to Ink.TEXT,
+                "Your speed ${e.timeAt(a.mine, a.km)}" to Ink.TEXT,
+                "At the limit ${e.timeAt(a.limit, a.km)}" to Ink.TEXT,
             ) + l.drop(1)
         }
 
@@ -555,7 +557,7 @@ class TripRenderer(private val tiles: TileStore) {
         Icons.turn(c, n.move, box.left + box.height() * .5f, box.centerY(), s, Ink.ON_CARD, Ink.BAR)
 
         val x = box.left + box.height()
-        val at = "${e.away(sec)} · ${e.time(e.now() + sec.toLong(), t.offsetAt(n.km))}"
+        val at = "${e.away(sec)} · ${e.timeAt(e.now() + sec.toLong(), n.km)}"
         text(15f, Ink.ON_BAR, false)
         val atW = p.measureText(at)
         text(if (tall) 27f else 22f, Ink.ON_CARD, true)
@@ -591,7 +593,7 @@ class TripRenderer(private val tiles: TileStore) {
         c.drawText(Turns.distance(km), box.left + 60 * dp, top + 10 * dp, p)
         text(17f, Ink.ON_BAR, false)
         p.textAlign = Paint.Align.RIGHT
-        c.drawText("${e.away(sec)} · ${e.time(e.now() + sec.toLong(), t.offsetAt(n.km))}", box.right - 12 * dp, top + 8 * dp, p)
+        c.drawText("${e.away(sec)} · ${e.timeAt(e.now() + sec.toLong(), n.km)}", box.right - 12 * dp, top + 8 * dp, p)
         p.textAlign = Paint.Align.LEFT
         val next = after?.takeIf { it.km - n.km < .5 }
         val room = box.width() - 24 * dp
@@ -643,7 +645,7 @@ class TripRenderer(private val tiles: TileStore) {
         val wx = w?.at(at)
         text(17f, Ink.TEXT, true)
         val spare = if (bed == null) com.jason.roadtrip.Ahead.spareText(pl)?.let { "  ($it)" } ?: "" else ""
-        val a = "${bed?.name ?: t.dest.name}  ${e.time(at, t.offsetAt(km))}$spare"
+        val a = "${bed?.name ?: t.dest.name}  ${e.timeAt(at, km)}$spare"
         val room = box.width() - (if (wx != null) 220 else 20) * dp
         fitText(a, room)
         c.drawText(a, box.left + 10 * dp, box.centerY() + 6 * dp, p)
@@ -683,9 +685,9 @@ class TripRenderer(private val tiles: TileStore) {
         c.drawText(dist, x, box.top + 32 * dp, p)
         val used = p.measureText(dist)
         text(14f, Ink.ON_CARD_DIM, false)
-        fitText("${e.away(sec)} · ${e.time(e.now() + sec.toLong(), t.offsetAt(n.km))}", box.right - 10 * dp - x - used - 12 * dp)
+        fitText("${e.away(sec)} · ${e.timeAt(e.now() + sec.toLong(), n.km)}", box.right - 10 * dp - x - used - 12 * dp)
         p.textAlign = Paint.Align.RIGHT
-        c.drawText("${e.away(sec)} · ${e.time(e.now() + sec.toLong(), t.offsetAt(n.km))}", box.right - 10 * dp, box.top + 30 * dp, p)
+        c.drawText("${e.away(sec)} · ${e.timeAt(e.now() + sec.toLong(), n.km)}", box.right - 10 * dp, box.top + 30 * dp, p)
         p.textAlign = Paint.Align.LEFT
         text(18f, Ink.ON_CARD, true)
         var y = box.top + 58 * dp
@@ -704,7 +706,6 @@ class TripRenderer(private val tiles: TileStore) {
         val bed = next ?: pl.stops.firstOrNull { it.night && it.km > e.kmNow }
         val km = bed?.km ?: t.route.totalKm
         val at = bed?.eta ?: pl.arrival
-        val off = t.offsetAt(km)
         val x = box.left + 14 * dp
         val a = if (box.width() >= 330 * dp) e.barTimes() else null
         val x2 = box.right - 152 * dp
@@ -713,8 +714,8 @@ class TripRenderer(private val tiles: TileStore) {
         val left = e.hm((at - if (e.driving) e.now() else pl.startEpoch).coerceAtLeast(0).toDouble())
         c.drawText(left, x, box.top + 29 * dp, p)
         text(17f, Ink.TEXT, false)
-        fitText("${(km - e.kmNow).toInt()} km · ${e.time(at, off)}", room)
-        c.drawText("${(km - e.kmNow).toInt()} km · ${e.time(at, off)}", x, box.top + 50 * dp, p)
+        fitText("${(km - e.kmNow).toInt()} km · ${e.timeAt(at, km)}", room)
+        c.drawText("${(km - e.kmNow).toInt()} km · ${e.timeAt(at, km)}", x, box.top + 50 * dp, p)
         text(12.5f, Ink.DIM, false)
         c.drawText(wrap("${if (next != null) "next: " else "to "}${bed?.name ?: t.dest.name}", room, 1)[0], x, box.top + 66 * dp, p)
         if (a == null) return
@@ -724,10 +725,14 @@ class TripRenderer(private val tiles: TileStore) {
             val y = box.top + (31 + 25 * i) * dp
             text(13f, Ink.DIM, false)
             c.drawText(s.first, x2, y, p)
-            text(15f, Ink.TEXT, true)
+            val used = p.measureText(s.first) + 6 * dp
+            // Smaller when a time zone has to fit as well.
+            text(if (e.timeAt(s.second, km).last() == 'M') 15f else 13f, Ink.TEXT, true)
             // The day is on the arrival beside it.
             p.textAlign = Paint.Align.RIGHT
-            c.drawText(short(e.time(s.second, off)), box.right - 14 * dp, y, p)
+            val said = short(e.timeAt(s.second, km))
+            fitText(said, box.right - 14 * dp - x2 - used)
+            c.drawText(said, box.right - 14 * dp, y, p)
             p.textAlign = Paint.Align.LEFT
         }
     }
@@ -773,13 +778,15 @@ class TripRenderer(private val tiles: TileStore) {
             p.textAlign = Paint.Align.RIGHT
             for ((right, at) in listOf(x1 to s.mine, x2 to s.limit)) {
                 if (at == null) continue
-                val said = e.time(at, t.offsetAt(s.km))
-                val day = said.length > short(said).length
+                val said = e.timeAt(at, s.km)
+                // The day and the time zone go under the time, when they need saying.
+                val parts = short(said).split(" ", limit = 3)
+                val under = listOfNotNull(said.substringBefore(' ').takeIf { said != short(said) }, parts.getOrNull(2)).joinToString(" ")
                 text(15f, Ink.TEXT, true)
-                c.drawText(short(said), right, y + (if (day) 19 else 27) * dp, p)
-                if (!day) continue
+                c.drawText(parts.take(2).joinToString(" "), right, y + (if (under.isEmpty()) 27 else 19) * dp, p)
+                if (under.isEmpty()) continue
                 text(12.5f, Ink.DIM, false)
-                c.drawText(said.substringBefore(' '), right, y + 36 * dp, p)
+                c.drawText(under, right, y + 36 * dp, p)
             }
             p.textAlign = Paint.Align.LEFT
         }
@@ -915,6 +922,22 @@ class TripRenderer(private val tiles: TileStore) {
             c.drawText("${limit.toInt()}", s.centerX(), s.top + 40 * dp, p)
         }
         p.textAlign = Paint.Align.LEFT
+    }
+
+    /** The time here and at home, while they differ. Its bottom right corner is at [right], [bottom]. */
+    fun clocks(c: Canvas, right: Float, bottom: Float, k: TripEngine.Clocks) {
+        val b = RectF(right - CLOCKS * dp, bottom - 50 * dp, right, bottom)
+        fill(c, b, Ink.PANEL)
+        for ((i, s) in listOf("Here" to k.here, "Home" to k.home).withIndex()) {
+            val y = b.top + (20 + 21 * i) * dp
+            text(12.5f, Ink.DIM, false)
+            c.drawText(s.first, b.left + 12 * dp, y, p)
+            text(15f, Ink.TEXT, true)
+            p.textAlign = Paint.Align.RIGHT
+            fitText(s.second, (CLOCKS - 62) * dp)
+            c.drawText(s.second, b.right - 10 * dp, y, p)
+            p.textAlign = Paint.Align.LEFT
+        }
     }
 
     /** A card, in the theme's shape. [end] is the colour it runs to on the right. */
