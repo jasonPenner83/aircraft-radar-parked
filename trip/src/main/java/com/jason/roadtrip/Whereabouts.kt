@@ -104,7 +104,7 @@ object Whereabouts {
         val p = e.here ?: return "Waiting for GPS"
         val r = road?.takeIf { Geo.km(it.at, p) < 2 }
         val turned = e.trip?.takeIf { e.driving }?.route?.turns?.lastOrNull { it.km <= e.kmNow && it.road.isNotEmpty() }
-        if (turned != null && (r == null || turned.km > r.km)) return turned.road
+        if (turned != null && (r?.name == null || turned.km > r.km)) return turned.road
         return when {
             r != null -> r.name ?: "No name on the map"
             askingRoad -> "Looking it up"

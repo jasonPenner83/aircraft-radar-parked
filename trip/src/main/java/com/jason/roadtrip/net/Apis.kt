@@ -219,15 +219,25 @@ object Router {
         return e.optJSONObject(0)?.let { LatLon(it.getDouble("correlated_lat"), it.getDouble("correlated_lon")) }
     }
 
-    /** What the road at [p] is called, name first and then its number. [heading] keeps it off the road that crosses overhead. */
-    fun roadName(p: LatLon, heading: Double): String? = parseRoadName(Http.post("$VALHALLA/locate", JSONObject().put("costing", "auto").put("verbose", true)
-        .put("locations", JSONArray().put(JSONObject().put("lat", p.lat).put("lon", p.lon).apply { if (!heading.isNaN()) put("heading", heading.toInt()) })).toString(), "application/json"))
+    /**
+     * What the road at [p] is called, name first and then its number. [heading] keeps it off the road that crosses
+     * overhead, but it's only a hint: when nothing fits it, the nearest road counts.
+     */
+    fun roadName(p: LatLon, heading: Double): String? =
+        (if (heading.isNaN()) null else parseRoadName(roadsAt(p, heading))) ?: parseRoadName(roadsAt(p, Double.NaN))
+
+    fun roadsAt(p: LatLon, heading: Double): String = Http.post("$VALHALLA/locate", JSONObject().put("costing", "auto").put("verbose", true)
+        .put("locations", JSONArray().put(JSONObject().put("lat", p.lat).put("lon", p.lon).put("radius", 25)
+            // Lanes and parking lots have no names, and they'd win when they're a metre closer.
+            .put("search_filter", JSONObject().put("min_road_class", "residential"))
+            .apply { if (!heading.isNaN()) put("heading", heading.toInt()).put("heading_tolerance", 45) })).toString(), "application/json")
 
     fun parseRoadName(body: String): String? {
         val l = JSONArray(body).getJSONObject(0).optJSONArray("edges") ?: return null
-        // The nearest one. Edges come sorted by how well they fit.
-        val n = l.optJSONObject(0)?.optJSONObject("edge_info")?.optJSONArray("names") ?: return null
-        return (0 until n.length()).map { n.getString(it) }.filter { it.isNotBlank() }.distinct().take(2).joinToString(" · ").ifEmpty { null }
+        return (0 until l.length()).map { l.getJSONObject(it) }.sortedBy { it.optDouble("distance", 0.0) }.firstNotNullOfOrNull { e ->
+            val n = e.optJSONObject("edge_info")?.optJSONArray("names")
+            (0 until (n?.length() ?: 0)).map { n!!.getString(it) }.filter { it.isNotBlank() }.distinct().take(2).joinToString(" · ").ifEmpty { null }
+        }
     }
 
     fun parseValhalla(body: String): Route = parseTrip(JSONObject(body).getJSONObject("trip"))

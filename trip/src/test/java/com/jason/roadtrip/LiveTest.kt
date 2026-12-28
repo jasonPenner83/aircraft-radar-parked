@@ -43,6 +43,12 @@ class LiveTest {
         fun lap(s: String) { println("LIVE $s ${System.currentTimeMillis() - t0} ms"); t0 = System.currentTimeMillis() }
         val r = Router.route(listOf(wpg, LatLon(bed.lat, bed.lon), LatLon(dest.lat, dest.lon))); lap("route ${r.totalKm.toInt()} km ${TripEngine.hm(r.totalSec)} ${r.pts.size} pts")
         println("LIVE ${r.turns.size} turns"); r.turns.take(12).forEach { println("LIVE turn ${it.km} ${it.move} | ${it.text} | ${it.say}") }
+        for (km in listOf(3.0, 40.0, 150.0, 260.0, 500.0)) {
+            val p = r.pointAt(km)
+            val way = com.jason.roadtrip.core.Geo.bearing(p, r.pointAt(km + .05))
+            println("LIVE road on the way at $km, ${way.toInt()}: ${runCatching { Router.roadName(p, way) }}")
+            if (km == 40.0) println("LIVE road raw " + runCatching { Router.roadsAt(p, way).take(1500) })
+        }
         for (v in Roads.along(r) + Roads.PROVINCES.last()) runCatching {
             val on = if (v.name == "Ontario") Router.route(listOf(LatLon(49.77, -94.49), LatLon(48.38, -89.25))) else r
             val raw = Roads.fetch(v, on)
@@ -146,7 +152,7 @@ class LiveTest {
         for (p in listOf(LatLon(49.9, -101.3), LatLon(50.4, -102.6), LatLon(51.2, -110.4), LatLon(48.5, -106.5)))
             com.jason.roadtrip.net.Region.at(p, null).let { println("LIVE region $p ${it?.name} ${it?.country} ${it?.zone} ${it?.ground}") }
         for (p in listOf(LatLon(49.9728, -98.29), LatLon(50.4452, -104.6189), LatLon(49.8951, -97.1384)))
-            println("LIVE road name $p ${runCatching { Router.roadName(p, Double.NaN) }} ${runCatching { Router.roadName(p, 270.0) }}")
+            println("LIVE road name $p ${runCatching { Router.roadName(p, Double.NaN) }}")
         for (town in listOf(true, false)) println("LIVE at ${Search.at(LatLon(51.2, -102.4), town)}")
         // A finger's width off the Yellowhead, seen from far out.
         val off = LatLon(51.12, -101.9)

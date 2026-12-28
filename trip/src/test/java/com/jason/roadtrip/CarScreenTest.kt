@@ -215,6 +215,8 @@ class CarScreenTest {
         assertEquals("Trans-Canada Highway · SK 1", router.parseRoadName("""[{"edges":[{"edge_info":{"names":["Trans-Canada Highway","SK 1","TCH"]}},{"edge_info":{"names":["Grid 640"]}}]}]"""))
         assertNull(router.parseRoadName("""[{"edges":[{"edge_info":{"names":[]}}]}]"""))
         assertNull(router.parseRoadName("""[{"edges":null}]"""))
+        // An unnamed ramp beside the highway, and the crossing road a little farther off.
+        assertEquals("SK 1", router.parseRoadName("""[{"edges":[{"distance":20.0,"edge_info":{"names":["Grid 640"]}},{"distance":2.0,"edge_info":{}},{"distance":6.0,"edge_info":{"names":["SK 1"]}}]}]"""))
         assertEquals("577 m (1,894 ft)", l["Altitude"])
         assertTrue(l.getValue("Time zone").endsWith("UTC−6"))
         assertTrue(l.getValue("Position").contains("° N, ") && l.getValue("Position").endsWith("W  ±4 m"))
