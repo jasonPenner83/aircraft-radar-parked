@@ -329,7 +329,7 @@ class MainActivity : Activity() {
         if (edit) return if (ways != null) wayList(t, ways!!) else editor(t)
         val total = t.route.totalKm - e.kmNow
         body.addView(label(t.dest.name, 24f, Ink.TEXT, true))
-        body.addView(label("Arrive ${e.timeAt(p.arrival, t.route.totalKm)}", 18f, Ink.TEXT).pad(0, 2, 0, 0))
+        body.addView(label("Arrive ${e.timeAt(e.etaOf(t.route.totalKm, p.arrival), t.route.totalKm)}", 18f, Ink.TEXT).pad(0, 2, 0, 0))
         val nights = p.stops.filter { it.night }
         val road = (p.arrival - p.startEpoch - nights.sumOf { it.minutes * 60L }).toDouble()
         val sleep = if (nights.isEmpty()) "" else " and ${if (nights.size == 1) "a night" else "${nights.size} nights"} on the way"

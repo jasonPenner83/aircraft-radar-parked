@@ -77,8 +77,9 @@ class CarNav(ctx: CarContext) : DefaultLifecycleObserver {
                 if (n.road.isNotEmpty()) step.setRoad(n.road)
                 b.addStep(step.build(), estimate((n.km - e.kmNow).coerceAtLeast(0.0), sec, e.now() + sec.toLong(), n.km))
             }
+            val end = e.etaOf(t.route.totalKm, p.arrival)
             return b.addDestination(Destination.Builder().setName(t.dest.name).build(),
-                estimate((t.route.totalKm - e.kmNow).coerceAtLeast(0.0), (p.arrival - e.now()).toDouble(), p.arrival, t.route.totalKm)).build()
+                estimate((t.route.totalKm - e.kmNow).coerceAtLeast(0.0), (end - e.now()).toDouble(), end, t.route.totalKm)).build()
         }
 
         private fun type(m: Move) = when (m) {

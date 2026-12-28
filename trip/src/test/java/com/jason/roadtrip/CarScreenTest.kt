@@ -71,7 +71,7 @@ class CarScreenTest {
         assertTrue(fast.limit > TripEngine.now() + TripEngine.plan!!.stops.sumOf { it.minutes * 60L })
         val l = TripRenderer.paceLines(TripEngine.pace, TripEngine, TripEngine.plan!!).map { it.first }
         println("PACE $l")
-        assertTrue(l[1].startsWith("Your speed ")); assertTrue(l[2].startsWith("At the limit "))
+        assertTrue(l[1].startsWith("Arrive "))
         // Slow for the weather: no advice, but the later arrival still shows.
         put(60.0, 85.0); shot("slow")
         assertNull(TripEngine.pace)
@@ -231,6 +231,47 @@ class CarScreenTest {
         shot("zone-sk-card", details = false, safe = android.graphics.Rect(0, 70, 545, 415)); shot("zone-sk-wide", 1280, 720, false)
         TripEngine.setHome("America/Regina"); assertNull(TripEngine.clocks()); TripEngine.setHome("America/Winnipeg")
         TripEngine.wallClock = { System.currentTimeMillis() / 1000 }
+    }
+
+    @Test fun arrivalFollowsThePaceThatWasHeld() {
+        val t = Fake.trip(now)
+        val r = t.route
+        val base = now
+        TripEngine.wallClock = { base }
+        var km = 100.0
+        TripEngine.setForTest(t, Settings(tankL = 200.0, autoBreaks = false), 200.0, km, true, r.pointAt(km), Double.NaN)
+        var sec = 0L
+        fun go(kmh: Double, seconds: Int) = repeat(seconds) {
+            sec++
+            km += kmh / 3600
+            TripEngine.wallClock = { base + sec }
+            val p = r.pointAt(km)
+            TripEngine.onFix(Location("gps").apply {
+                latitude = p.lat; longitude = p.lon; speed = (kmh / 3.6).toFloat()
+                elapsedRealtimeNanos = 110_000_000_000_000_000L + sec * 1_000_000_000L
+            })
+        }
+        go(80.0, 20); assertNull(TripEngine.barTimes())
+        go(118.0, 300)
+        assertEquals(8.0, TripEngine.kept, 1.0)
+        val before = TripEngine.barTimes()!!
+        // Slowing for a town and speeding up again: the arrival only moves by the time that cost.
+        for (v in listOf(100.0, 80.0, 60.0, 73.0, 90.0, 105.0)) go(v, 6)
+        val after = TripEngine.barTimes()!!
+        println("PACE ${TripEngine.kept} ${before.mine} ${after.mine}")
+        assertEquals(8.0, TripEngine.kept, 1.0)
+        assertTrue("${after.mine - before.mine}", after.mine - before.mine in 0..60)
+        assertEquals(after.mine, TripEngine.etaOf(r.totalKm, 0))
+        // The turn card agrees with the bar about the same place.
+        assertEquals(after.mine.toDouble(), TripEngine.now() + TripEngine.untilTurn(r.totalKm), 5.0)
+        shot("one-eta", details = false)
+        // Fog: a slower pace that's kept up does count.
+        go(85.0, 600)
+        assertTrue("${TripEngine.kept}", TripEngine.kept < -18)
+        assertTrue(TripEngine.barTimes()!!.let { it.mine > it.limit })
+        shot("one-eta-slow", details = false)
+        TripEngine.wallClock = { System.currentTimeMillis() / 1000 }
+        TripEngine.endDrive()
     }
 
     @Test fun missingLimitsAreFetchedOnTheRoad() {

@@ -77,7 +77,7 @@ object Ahead {
     fun shareText(e: TripEngine): String? {
         val t = e.trip ?: return null
         val p = e.plan ?: return null
-        val at = e.timeAt(p.arrival, t.route.totalKm)
+        val at = e.timeAt(e.etaOf(t.route.totalKm, p.arrival), t.route.totalKm)
         return if (e.driving) "On my way to ${t.dest.name}, ${(t.route.totalKm - e.kmNow).toInt()} km to go. I should be there around $at."
         else "I'm driving to ${t.dest.name} and should be there around $at."
     }
@@ -105,7 +105,7 @@ object Ahead {
         val out = ArrayList<Item>()
         for (s in p.stops) {
             if (s.km < e.kmNow) continue
-            val time = e.timeAt(s.eta, s.km)
+            val time = e.timeAt(e.etaOf(s.km, s.eta), s.km)
             val name = listOf(s.name, s.town).filter { it.isNotEmpty() }.joinToString(", ")
             if (s.night) {
                 val go = s.eta + s.minutes * 60L
@@ -148,7 +148,7 @@ object Ahead {
             if (w.km < e.kmNow || i == t.wx.size - 1) continue
             out += weather(e, w, p.etaAt(w.km)) ?: continue
         }
-        val at = p.arrival
+        val at = e.etaOf(t.route.totalKm, p.arrival)
         val last = t.wx.lastOrNull()
         val x = last?.at(at)
         val time = e.timeAt(at, t.route.totalKm)
@@ -194,14 +194,14 @@ object Ahead {
         val p = e.plan ?: return emptyList()
         val out = ArrayList<WxLine>()
         for (s in p.stops) if (s.km > e.kmNow)
-            out += WxLine(s.km, s.name.ifEmpty { s.town.ifEmpty { s.kind } }, e.timeAt(s.eta, s.km), t.wxNear(s.km)?.at(s.eta), s, null)
+            out += WxLine(s.km, s.name.ifEmpty { s.town.ifEmpty { s.kind } }, e.timeAt(e.etaOf(s.km, s.eta), s.km), t.wxNear(s.km)?.at(s.eta), s, null)
         for (w in warnings(e)) {
             val at = maxOf(w.from, e.kmNow)
             out += WxLine(at, w.wx.label, e.timeAt(p.etaAt(at), at), w.wx, null, w)
         }
         out.sortBy { it.km }
         val end = t.route.totalKm
-        return out + WxLine(end, t.dest.name, e.timeAt(p.arrival, end), t.wx.lastOrNull()?.at(p.arrival), null, null)
+        return out + WxLine(end, t.dest.name, e.timeAt(e.etaOf(end, p.arrival), end), t.wx.lastOrNull()?.at(p.arrival), null, null)
     }
 
     private fun weather(e: TripEngine, w: WxPoint, eta: Long): Item? {

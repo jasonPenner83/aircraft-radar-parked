@@ -42,6 +42,7 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.Executors
+import kotlin.math.abs
 import kotlin.math.exp
 
 /** A point the driver asked to go through: a [stop] they added, or just a point that shapes the route. */
@@ -800,6 +801,7 @@ object TripEngine {
         past.clear()
         driving = true
         held = false
+        kept = Double.NaN
         cue = null
         rerouteWait = 15
         // Setting off from the overnight stop: that night is done.
@@ -939,6 +941,8 @@ object TripEngine {
                 return
             }
         }
+
+        hold(r, kmh, dt)
 
         // A stop of ten minutes counts as a break.
         if (dt in 0.0..600.0 && !kmh.isNaN()) {
@@ -1087,14 +1091,48 @@ object TripEngine {
 
     fun nextTurn() = turnsAhead().firstOrNull()
 
+    /**
+     * How far over the limit (or under it) the driver has been holding on the highway. Pulling out, slowing for a
+     * turn or passing someone doesn't count, only a speed that's kept up. Not a number until there's been one.
+     */
+    var kept = Double.NaN; private set
+    private var steadyAt = Double.NaN
+    private var steadyFor = 0.0
+
+    /** True while the plan's own times know better than the pace. */
+    internal var trustPlan: () -> Boolean = { false }
+
+    private fun paced() = driving && !kept.isNaN() && !trustPlan()
+
+    private fun hold(r: Route, kmh: Double, dt: Double) {
+        val lim = r.limitAt(kmNow)
+        if (kmh.isNaN() || lim.isNaN() || lim < 80 || kmh < 50 || dt !in 0.0..30.0) {
+            steadyAt = Double.NaN
+            return
+        }
+        if (steadyAt.isNaN() || abs(kmh - steadyAt) > 8) {
+            steadyAt = kmh
+            steadyFor = 0.0
+            return
+        }
+        steadyFor += dt
+        steadyAt += (kmh - steadyAt) * (1 - exp(-dt / 20))
+        if (steadyFor < 45) return
+        val over = (kmh - lim).coerceAtMost(60.0)
+        kept = if (kept.isNaN()) over else kept + (over - kept) * (1 - exp(-dt / 120))
+    }
+
+    /** When the truck gets to a stop or the destination, at the pace it's been holding. [planned] when that isn't known. */
+    fun etaOf(km: Double, planned: Long): Long = if (!paced()) planned else stopTimes().firstOrNull { abs(it.km - km) < .05 }?.mine ?: planned
+
     /** Seconds of driving to a spot ahead: the road's usual pace far off, the truck's own close by. */
     fun secTo(km: Double): Double {
         val r = trip?.route ?: return 0.0
         val d = (km - kmNow).coerceAtLeast(0.0)
-        val usual = r.secAt(km) - r.secAt(kmNow)
+        val usual = if (paced()) Pace.seconds(r, kmNow, km, kept) else r.secAt(km) - r.secAt(kmNow)
         if (speed.isNaN() || speed < 25) return usual
         val own = d / speed * 3600
-        val w = (1 - d / 10).coerceIn(0.0, 1.0)
+        val w = (1 - d / 3).coerceIn(0.0, 1.0)
         return usual * (1 - w) + own * w
     }
 
@@ -1141,18 +1179,14 @@ object TripEngine {
     /** Where today's driving ends: the next night, or the destination. */
     fun dayEnd() = plan?.stops?.firstOrNull { it.night && it.km > kmNow }?.km ?: trip?.route?.totalKm ?: 0.0
 
-    /** When the truck gets there, or to tonight's bed: [mine] at this speed, [limit] at the posted one. */
+    /** When the truck gets there, or to tonight's bed: [mine] at the pace it's holding, [limit] at the posted one. */
     class Arrivals(val mine: Long, val limit: Long, val km: Double)
 
     /**
      * Both arrivals with the planned stops in them. The truck is taken to stay as far over or under the limit
-     * as it is now. Null in town, or where the limit isn't known: the speed there says nothing about the trip.
+     * as it has been. Null until it has kept a pace on the highway.
      */
     fun arrivals(): Arrivals? {
-        val r = trip?.route ?: return null
-        val p = plan ?: return null
-        val lim = r.limitAt(kmNow)
-        if (!driving || speed.isNaN() || speed < 50 || lim.isNaN() || lim < 80) return null
         val to = dayEnd()
         return stopTimes().firstOrNull { it.km == to }?.let { Arrivals(it.mine ?: return null, it.limit, to) }
     }
@@ -1168,19 +1202,18 @@ object TripEngine {
     class StopTime(val stop: Stop?, val km: Double, val mine: Long?, val limit: Long)
 
     /**
-     * When the truck reaches each planned stop and the destination: at the speed it's doing now, and at the limit.
-     * Off the highway there's only the planned time, which goes in [StopTime.limit].
+     * When the truck reaches each planned stop and the destination: at the pace it's been holding, and at the limit.
+     * Before there is a pace there's only the planned time, which goes in [StopTime.limit].
      */
     fun stopTimes(): List<StopTime> {
         val r = trip?.route ?: return emptyList()
         val p = plan ?: return emptyList()
         val ahead: List<Stop?> = p.stops.filter { it.km > kmNow } + null
-        val lim = r.limitAt(kmNow)
-        if (!driving || speed.isNaN() || speed < 50 || lim.isNaN() || lim < 80)
+        if (!paced())
             return ahead.map { StopTime(it, it?.km ?: r.totalKm, null, it?.eta ?: p.arrival) }
-        val over = Math.round(speed - lim).toDouble().coerceAtMost(60.0)
+        val over = Math.round(kept).toDouble()
         val today = dayEnd()
-        var more = pace?.takeIf { !it.whatIf }?.let { it.extraStops * settings.fuelMin * 60L } ?: 0
+        var more = pace?.takeIf { !it.whatIf && abs(it.overKmh - over) < 8 }?.let { it.extraStops * settings.fuelMin * 60L } ?: 0
         var at = kmNow
         var mine = now().toDouble()
         var limit = mine
@@ -1370,6 +1403,9 @@ object TripEngine {
         driving = drive
         here = at
         speed = kmh
+        // As if it had been going like this for a while.
+        kept = (kmh - (t?.route?.limitAt(km) ?: Double.NaN)).takeIf { drive && kmh >= 50 && t!!.route.limitAt(km) >= 80 } ?: Double.NaN
+        steadyAt = Double.NaN
         busy = null
         error = null
         sinceBreakSec = 0.0

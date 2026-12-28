@@ -60,6 +60,8 @@ object Gmaps {
     fun init(c: Context) {
         prefs = c.getSharedPreferences("gmaps", Context.MODE_PRIVATE)
         on = prefs!!.getBoolean("on", false)
+        // Maps knows the traffic, so its times win over the pace.
+        TripEngine.trustPlan = { live }
     }
 
     fun use(maps: Boolean) {

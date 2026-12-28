@@ -40,6 +40,8 @@ It's a Car App Library app in the navigation category, so unlike the parked apps
   Theme button behind the search button in the truck. Caution and danger keep their own amber and red in every theme.
 - The **menu button** on the truck screen holds what doesn't need its own button: adding a stop, the info page, the whole route, spoken directions, theme, light or dark.
 - The **info page** shows the road you're on, position, speed, track, altitude above sea level, province or state, time zone and local time.
+- **Arrival times** use the pace you've been holding against the limit, so pulling out of a stop doesn't upset them. Beside the arrival is what that pace is worth
+  against driving at the limit. Until there's a pace, the map's normal speeds count.
 - **Time zones**: a time that isn't in the truck's own zone says which one it's in ("2:11 PM SK"), and while local and home time differ both show on the map.
   Settings has the home zone. The provinces that stopped changing their clocks in 2026 are written into the app (`core/Zones.kt`), so an old phone can't get them wrong.
 - **Rests**: after the time set for a break, the app asks how you're doing, with "Rest soon" and "I'm good" as answers. The cup button adds a rest

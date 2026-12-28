@@ -490,10 +490,14 @@ class TripRenderer(private val tiles: TileStore) {
             val l = gainLines(pc, e, pl)
             val a = e.arrivals() ?: return l
             // Right under the headline, so they're the last to go when the panel is short.
-            return l.take(1) + listOf(
-                "Your speed ${e.timeAt(a.mine, a.km)}" to Ink.TEXT,
-                "At the limit ${e.timeAt(a.limit, a.km)}" to Ink.TEXT,
-            ) + l.drop(1)
+            return l.take(1) + ("Arrive ${e.timeAt(a.mine, a.km)}" to Ink.TEXT) + l.drop(1)
+        }
+
+        /** What the pace is worth, such as "4 min sooner" and "than at the limit". */
+        fun limitText(a: TripEngine.Arrivals, e: TripEngine): Pair<String, String> {
+            val min = Math.round((a.limit - a.mine) / 60.0)
+            return if (min == 0L) "Same time" to "as at the limit"
+            else e.hm(Math.abs(min) * 60.0) + (if (min > 0) " sooner" else " later") to "than at the limit"
         }
 
         private fun gainLines(pc: Pace?, e: TripEngine, pl: Itinerary): List<Pair<String, Int>> {
@@ -641,7 +645,7 @@ class TripRenderer(private val tiles: TileStore) {
         val bed = pl.stops.firstOrNull { it.night && it.km > e.kmNow }
         val km = bed?.km ?: t.route.totalKm
         val w = if (bed != null) t.wxNear(km) else t.wx.lastOrNull()
-        val at = bed?.eta ?: pl.arrival
+        val at = e.etaOf(km, bed?.eta ?: pl.arrival)
         val wx = w?.at(at)
         text(17f, Ink.TEXT, true)
         val spare = if (bed == null) com.jason.roadtrip.Ahead.spareText(pl)?.let { "  ($it)" } ?: "" else ""
@@ -705,7 +709,7 @@ class TripRenderer(private val tiles: TileStore) {
         val next = if (e.barNext) pl.stops.firstOrNull { it.km > e.kmNow } else null
         val bed = next ?: pl.stops.firstOrNull { it.night && it.km > e.kmNow }
         val km = bed?.km ?: t.route.totalKm
-        val at = bed?.eta ?: pl.arrival
+        val at = e.etaOf(km, bed?.eta ?: pl.arrival)
         val x = box.left + 14 * dp
         val a = if (box.width() >= 330 * dp) e.barTimes() else null
         val x2 = box.right - 152 * dp
@@ -721,20 +725,12 @@ class TripRenderer(private val tiles: TileStore) {
         if (a == null) return
         p.color = Ink.LINE
         c.drawRect(x2 - 14 * dp, box.top + 12 * dp, x2 - 13 * dp, box.bottom - 12 * dp, p)
-        for ((i, s) in listOf("Your speed" to a.mine, "At limit" to a.limit).withIndex()) {
-            val y = box.top + (31 + 25 * i) * dp
-            text(13f, Ink.DIM, false)
-            c.drawText(s.first, x2, y, p)
-            val used = p.measureText(s.first) + 6 * dp
-            // Smaller when a time zone has to fit as well.
-            text(if (e.timeAt(s.second, km).last() == 'M') 15f else 13f, Ink.TEXT, true)
-            // The day is on the arrival beside it.
-            p.textAlign = Paint.Align.RIGHT
-            val said = short(e.timeAt(s.second, km))
-            fitText(said, box.right - 14 * dp - x2 - used)
-            c.drawText(said, box.right - 14 * dp, y, p)
-            p.textAlign = Paint.Align.LEFT
-        }
+        val (much, than) = limitText(a, e)
+        text(17f, if (a.mine < a.limit - 30) Ink.AMBER else Ink.TEXT, true)
+        fitText(much, box.right - 10 * dp - x2)
+        c.drawText(much, x2, box.top + 33 * dp, p)
+        text(13f, Ink.DIM, false)
+        c.drawText(than, x2, box.top + 55 * dp, p)
     }
 
     /** Every stop still ahead and the destination, with the arrival at this speed and at the limit side by side. */
@@ -754,7 +750,7 @@ class TripRenderer(private val tiles: TileStore) {
         text(13f, Ink.DIM, false)
         c.drawText(if (l.size < all.size) "${all.size - l.size} more not shown" else "Stops ahead", box.left + 12 * dp, box.top + 20 * dp, p)
         p.textAlign = Paint.Align.RIGHT
-        if (two) c.drawText("Your speed", x1, box.top + 20 * dp, p)
+        if (two) c.drawText("Your pace", x1, box.top + 20 * dp, p)
         c.drawText(if (two) "At limit" else "Arrival", x2, box.top + 20 * dp, p)
         p.textAlign = Paint.Align.LEFT
         for ((i, s) in l.withIndex()) {
