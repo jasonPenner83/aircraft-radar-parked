@@ -13,3 +13,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "aircraft-radar"
 include(":app")
+include(":trip")

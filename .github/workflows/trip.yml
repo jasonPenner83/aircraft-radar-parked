@@ -1,0 +1,88 @@
+# Tests and builds Road Trip and publishes it to the "trip-latest" release (RoadTrip.apk +
+# version.txt, which the in-app updater reads). Signed with ci/debug.keystore; the workflow fails if
+# the APK ends up signed with anything else, so updates always install over the previous build.
+name: Road Trip Build
+
+on:
+  push:
+    branches: ["**"]
+    paths: ["trip/**", "ci/**", "gradle/**", "*.gradle.kts", "gradle.properties", ".github/workflows/trip.yml"]
+  pull_request:
+    paths: ["trip/**", "ci/**", "gradle/**", "*.gradle.kts", "gradle.properties", ".github/workflows/trip.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: trip-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  EXPECTED_CERT_SHA256: 3db57d61f4ea5ce0b0b2935539103dc6faed32d44ca84c5c98ed78193ec2dc18
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Test and build APK
+        run: |
+          chmod +x gradlew
+          ./gradlew -I trip/mirror.init.gradle.kts :trip:testDebugUnitTest :trip:assembleRelease -PversionCode=${{ github.run_number }} --stacktrace
+
+      # Plans a real trip on the public servers, so a change on their side shows up here. It doesn't
+      # fail the build: those servers being busy says nothing about the app.
+      - name: Live check
+        id: live
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          LIVE: "1"
+        run: ./gradlew -I trip/mirror.init.gradle.kts :trip:testDebugUnitTest --tests '*LiveTest*' --console=plain
+
+      - name: Check signing key
+        run: |
+          APK=trip/build/outputs/apk/release/trip-release.apk
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" verify --print-certs "$APK" | tee certs.txt
+          GOT=$(grep -m1 'SHA-256 digest' certs.txt | awk '{print $NF}')
+          if [ "$GOT" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "::error::APK signed with $GOT, expected $EXPECTED_CERT_SHA256"; exit 1
+          fi
+          mkdir -p out
+          cp "$APK" out/RoadTrip.apk
+          echo "${{ github.run_number }}" > out/version.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RoadTrip-${{ github.run_number }}
+          path: out/*
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: RoadTrip-screens-${{ github.run_number }}
+          path: |
+            trip/build/shots/*.png
+            trip/build/test-results/testDebugUnitTest/*.xml
+
+      - name: Publish to the trip-latest release
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/claude/project-thread-z5t0co' || github.ref == 'refs/heads/claude/project-thread-57oak3')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view trip-latest >/dev/null 2>&1 || \
+            gh release create trip-latest --title "Road Trip (latest build)" --notes "Latest build." --target "$GITHUB_SHA" --latest=false
+          gh release upload trip-latest out/RoadTrip.apk out/version.txt --clobber
+          gh release edit trip-latest --notes "Road Trip build 1.${{ github.run_number }} (${GITHUB_SHA::7}).
+
+          First install: download RoadTrip.apk and install it with KingInstaller + Shizuku (so it gets the Play Store installer record Android Auto needs). After that, use Check for an app update on the phone screen."

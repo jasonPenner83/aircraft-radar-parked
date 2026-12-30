@@ -1,0 +1,335 @@
+diff -ruN a/main/AndroidManifest.xml b/main/AndroidManifest.xml
+--- a/main/AndroidManifest.xml
++++ b/main/AndroidManifest.xml
+@@ -27,7 +27,7 @@
+         android:allowBackup="false"
+         android:icon="@drawable/ic_launcher"
+         android:roundIcon="@drawable/ic_launcher"
+-        android:label="Road Trip"
++        android:label="Ferrostar Trip"
+         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+ 
+         <meta-data
+@@ -48,7 +48,7 @@
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+             <!-- Share a place from Google Maps to plan a trip there. -->
+-            <intent-filter android:label="Plan road trip">
++            <intent-filter android:label="Plan in Ferrostar Trip">
+                 <action android:name="android.intent.action.SEND" />
+                 <category android:name="android.intent.category.DEFAULT" />
+                 <data android:mimeType="text/plain" />
+@@ -70,6 +70,19 @@
+             android:exported="false"
+             android:foregroundServiceType="location" />
+ 
++        <!-- Reads Google Maps' directions from its notification, once allowed in Android's settings. -->
++        <service
++            android:name=".GmapsListener"
++            android:exported="true"
++            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
++            <intent-filter>
++                <action android:name="android.service.notification.NotificationListenerService" />
++            </intent-filter>
++            <meta-data
++                android:name="android.service.notification.default_filter_types"
++                android:value="ongoing" />
++        </service>
++
+         <!-- The truck's fuel level, sent by Home Assistant's companion app. -->
+         <receiver
+             android:name=".FuelReceiver"
+diff -ruN a/main/java/com/jason/roadtrip/MainActivity.kt b/main/java/com/jason/roadtrip/MainActivity.kt
+--- a/main/java/com/jason/roadtrip/MainActivity.kt
++++ b/main/java/com/jason/roadtrip/MainActivity.kt
+@@ -299,7 +299,7 @@
+         if (e.guiding) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+         // Rebuild the list only when something in it changed, not on every GPS fix.
+-        val key = "${e.busy}|${e.error}|${e.driving}|${e.trip?.hashCode()}|${e.trip?.report?.at}|${e.plan?.hashCode()}|${e.wxNow}|${e.fuelPct()?.toInt()}|${e.truckAt}|${e.saved.hashCode()}|${e.editing}|${e.canUndo}|${ways?.hashCode()}|${ways?.now}|${e.startGapKm() > 5}|${e.guide}|${e.held}|$page|${e.opening}"
++        val key = "${e.busy}|${e.error}|${e.driving}|${e.trip?.hashCode()}|${e.trip?.report?.at}|${e.plan?.hashCode()}|${e.wxNow}|${e.fuelPct()?.toInt()}|${e.truckAt}|${e.saved.hashCode()}|${e.editing}|${e.canUndo}|${ways?.hashCode()}|${ways?.now}|${e.startGapKm() > 5}|${e.guide}|${e.held}|$page|${e.opening}|${Ferro.label}|${Gmaps.on}"
+         if (key == lastKey) return
+         lastKey = key
+         body.removeAllViews()
+@@ -392,7 +392,7 @@
+         ).pad(0, 8, 0, 0))
+         body.addView(button("Open in Google Maps", false) { openMaps() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+         body.addView(row(
+-            button("Directions: ${if (e.held) "paused" else e.guide.label}", false) { guideDialog() },
++            button(if (Gmaps.on) "Directions: Google Maps" else "Directions: ${if (e.held) "paused" else e.guide.label} (${Ferro.label})", false) { guideDialog() },
+             button("Share my ETA", false) { shareEta() },
+         ).pad(0, 8, 0, 0))
+         body.addView(button("Info: road, position, altitude, time zone", false) { infoDialog() },
+@@ -981,8 +981,37 @@
+     }
+ 
+     private fun guideDialog() {
+-        AlertDialog.Builder(this).setTitle("Turn-by-turn directions")
+-            .setItems(arrayOf("Spoken and on screen", "On screen only", "Off")) { _, w -> TripEngine.setGuide(Guide.entries[w]) }.show()
++        val opts = ArrayList<Pair<String, () -> Unit>>()
++        if (Gmaps.on) {
++            opts += "What Google Maps is sharing" to { mapsReport() }
++            opts += "Go back to this app's own directions" to { Gmaps.use(false) }
++        } else {
++            for ((g, s) in Guide.entries.zip(listOf("Spoken and on screen", "On screen only", "Off"))) opts += s to { TripEngine.setGuide(g) }
++            opts += (if (Ferro.on) "Switch to Road Trip's own directions" else "Switch to Ferrostar's directions") to { Ferro.use(!Ferro.on); TripEngine.setGuide(TripEngine.guide) }
++            opts += "Follow Google Maps" to { followMaps() }
++        }
++        AlertDialog.Builder(this).setTitle("Turn-by-turn directions").setItems(opts.map { it.first }.toTypedArray()) { _, w -> opts[w].second() }.show()
++    }
++
++    private fun followMaps() {
++        Gmaps.use(true)
++        if (Gmaps.allowed(this)) return toast("Start the drive here, then start navigating in Google Maps")
++        AlertDialog.Builder(this).setTitle("Let this app read Google Maps' directions")
++            .setMessage("Google Maps shows its next turn, distance and time left in a notification. Android asks you to allow this app to read notifications. It only looks at Google Maps', and nothing leaves your phone.")
++            .setPositiveButton("Open settings") { _, _ ->
++                runCatching { startActivity(Gmaps.askIntent(this)) }
++                    .recoverCatching { startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
++                    .onFailure { toast("Open Settings, Notifications, Device & app notifications") }
++            }.setNegativeButton("Not now", null).show()
++    }
++
++    /** Google can change its notification at any time, so this shows exactly what came in. */
++    private fun mapsReport() {
++        val s = Gmaps.report(this)
++        AlertDialog.Builder(this).setTitle("From Google Maps").setMessage(s).setPositiveButton("Close", null)
++            .setNeutralButton("Share") { _, _ ->
++                startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, s), "Share"))
++            }.show()
+     }
+ 
+     /** Opens the share sheet with a message; who it goes to is up to the driver. */
+diff -ruN a/main/java/com/jason/roadtrip/TripEngine.kt b/main/java/com/jason/roadtrip/TripEngine.kt
+--- a/main/java/com/jason/roadtrip/TripEngine.kt
++++ b/main/java/com/jason/roadtrip/TripEngine.kt
+@@ -195,6 +195,8 @@
+     fun init(context: Context) {
+         if (::app.isInitialized) return
+         app = context.applicationContext
++        Ferro.init(app)
++        Gmaps.init(app)
+         load()
+     }
+ 
+@@ -603,7 +605,7 @@
+         val t = trip ?: return
+         val start = if (driving) now() else maxOf(t.departEpoch, now())
+         val fuel = if (later()) settings.tankL * startPct / 100 else if (fuelL.isNaN()) settings.tankL else fuelL
+-        plan = Planner.plan(t.route, t.pois, t.towns, kmNow, start, fuel, sinceBreakSec, settings,
++        plan = Planner.plan(Gmaps.timed(t.route), t.pois, t.towns, kmNow, start, fuel, sinceBreakSec, settings,
+             own(t), t.arriveBy, t.skips)
+         lastPlan = now()
+         if (driving) Versus.begin(this)
+@@ -1075,20 +1077,22 @@
+             return
+         }
+         val r = t.route
++        val f = if (guiding) Ferro.follow(r, loc, kmNow) else null
+         // Look close by first, so a trip out and back on one road doesn't jump to the way home.
+         var s = r.snap(p, kmNow - 1, kmNow + 5)
+         if (s.offKm > 0.3) s = r.snap(p, kmNow - 1, kmNow + 60)
+         if (s.offKm > 0.3) s = r.snap(p)
++        if (f != null) s = Route.Snap(f.km, f.offKm)
+         if (s.offKm < 0.3) {
+             val d = s.km - kmNow
+             if (d in 0.0..5.0) burn(r, d, kmh, dt)
+             kmNow = s.km
+         }
+         // Giving directions needs a new route within seconds; just tracking can wait and see.
+-        val far = if (guiding) maxOf(.06, loc.accuracy * 2 / 1000.0) else .8
+-        if (s.offKm <= far) offSince = 0 else if (kmh > (if (guiding) 12 else 30)) {
++        val far = if (guiding) maxOf(.06, loc.accuracy * 2 / 1000.0) else if (Gmaps.live) .2 else .8
++        if (if (f != null) !f.off else s.offKm <= far) offSince = 0 else if (kmh > (if (guiding) 12 else 30)) {
+             if (offSince == 0L) offSince = now()
+-            if (now() - offSince >= (if (guiding) 7 else 45) && now() - lastReroute > (if (guiding) rerouteWait else 180) && !rerouting) {
++            if (now() - offSince >= (if (f != null) 1 else if (guiding) 7 else if (Gmaps.live) 15 else 45) && now() - lastReroute > (if (guiding || Gmaps.live) maxOf(rerouteWait, if (guiding) 0 else 60) else 180) && !rerouting) {
+                 lastReroute = now()
+                 offSince = 0
+                 val km = kmNow
+@@ -1132,7 +1136,11 @@
+             }
+         }
+ 
+-        cues(kmh)
++        if (f == null) cues(kmh) else {
++            // Ferrostar speaks the turns. The driver's own stops aren't in its route, so those stay ours.
++            nextTurn()?.let { if (it.move == Move.STOP && it.km - kmNow < 3) cues(kmh) }
++            f.say?.let { speak(it) }
++        }
+         // With directions on, see the driver to the door; otherwise the last stretch is theirs.
+         val left = r.totalKm - kmNow
+         if (s.offKm < 0.5 && (left < .05 || (left < .5 && (!guiding || kmh < 4)))) {
+@@ -1178,12 +1186,20 @@
+         }
+     }
+ 
++    /** Takes the way Google Maps is going: through [spots], then the driver's own stops. */
++    internal fun goBy(spots: List<LatLon>) {
++        val t = trip ?: return
++        val at = here ?: return
++        val own = viasAhead(t.vias, kmNow, at).filter { it.stop }
++        swap(t, at, { spots.map { Via("", it.lat, it.lon, false) } + own }, "Following Google Maps' route", if (heading.isNaN()) Double.NaN else heading)
++    }
++
+     // ---- turn-by-turn ----
+ 
+     var guide = Guide.VOICE; private set
+     /** Quiet for this drive because another app is giving directions. */
+     var held = false; private set
+-    val guiding get() = driving && guide != Guide.OFF && !held && (trip?.route?.turns?.isNotEmpty() ?: false)
++    val guiding get() = driving && !Gmaps.on && guide != Guide.OFF && !held && (trip?.route?.turns?.isNotEmpty() ?: false)
+     var onSay: ((String) -> Unit)? = null
+     private var cue: Turn? = null
+     private var cueStage = 0
+diff -ruN a/main/java/com/jason/roadtrip/TripJson.kt b/main/java/com/jason/roadtrip/TripJson.kt
+--- a/main/java/com/jason/roadtrip/TripJson.kt
++++ b/main/java/com/jason/roadtrip/TripJson.kt
+@@ -34,6 +34,7 @@
+             .put("limits", lim).put("wxAt", t.wxAt).put("gaps", JSONArray(t.gaps))
+             .put("vias", Edits.json(t.vias))
+             .put("turns", JSONArray(r.turns.map { JSONArray().put(it.km).put(it.move.name).put(it.text).put(it.road).put(it.say) }))
++            .put("raw", r.raw)
+             .put("by", t.arriveBy).put("start", t.start?.let { placeJson(it) }).put("id", t.id)
+             .put("roads", t.report?.let { p ->
+                 JSONObject().put("at", p.at).put("missing", JSONArray(p.missing)).put("l", JSONArray(p.roads.map {
+@@ -65,6 +66,7 @@
+         r.turns = o.optJSONArray("turns")?.let { a ->
+             a.list { i -> a.getJSONArray(i).let { Turn(it.getDouble(0), Move.valueOf(it.getString(1)), it.getString(2), it.getString(3), it.getString(4)) } }
+         } ?: emptyList()
++        r.raw = if (o.has("raw")) o.getString("raw") else null
+         val lim = o.getJSONArray("limits")
+         for (k in 0 until lim.length() step 2) {
+             val v = lim.getDouble(k + 1)
+diff -ruN a/main/java/com/jason/roadtrip/Updater.java b/main/java/com/jason/roadtrip/Updater.java
+--- a/main/java/com/jason/roadtrip/Updater.java
++++ b/main/java/com/jason/roadtrip/Updater.java
+@@ -25,11 +25,11 @@
+  */
+ final class Updater {
+     static final String RELEASE_API =
+-            "https://api.github.com/repos/jasonPenner83/aircraft-radar-parked/releases/tags/trip-latest";
++            "https://api.github.com/repos/jasonPenner83/aircraft-radar-parked/releases/tags/trip-ferrostar-latest";
+     /** The same files without the API, which is a different host. */
+     static final String FILES =
+-            "https://github.com/jasonPenner83/aircraft-radar-parked/releases/download/trip-latest/";
+-    static final String APK_NAME = "RoadTrip.apk";
++            "https://github.com/jasonPenner83/aircraft-radar-parked/releases/download/trip-ferrostar-latest/";
++    static final String APK_NAME = "FerrostarTrip.apk";
+     static final String VERSION_NAME = "version.txt";
+     private static final String PLAY_STORE = "com.android.vending";
+     static final int SHIZUKU_REQUEST = 4712;
+diff -ruN a/main/java/com/jason/roadtrip/car/ListScreens.kt b/main/java/com/jason/roadtrip/car/ListScreens.kt
+--- a/main/java/com/jason/roadtrip/car/ListScreens.kt
++++ b/main/java/com/jason/roadtrip/car/ListScreens.kt
+@@ -150,7 +150,7 @@
+         val list = ItemList.Builder()
+         val s = TripEngine.settings
+         val talking = TripEngine.guide == Guide.VOICE && !TripEngine.held
+-        list.addItem(line("Spoken directions", if (talking) "On" else "Off", if (talking) R.drawable.ic_voice else R.drawable.ic_mute) {
++        if (!com.jason.roadtrip.Gmaps.on) list.addItem(line("Spoken directions", if (talking) "On" else "Off", if (talking) R.drawable.ic_voice else R.drawable.ic_mute) {
+             TripEngine.setGuide(if (talking) Guide.SILENT else Guide.VOICE)
+             invalidate()
+         })
+diff -ruN a/main/java/com/jason/roadtrip/core/Geo.kt b/main/java/com/jason/roadtrip/core/Geo.kt
+--- a/main/java/com/jason/roadtrip/core/Geo.kt
++++ b/main/java/com/jason/roadtrip/core/Geo.kt
+@@ -150,6 +150,9 @@
+     /** Turn-by-turn instructions in order; empty when the route came without them. */
+     var turns: List<Turn> = emptyList()
+ 
++    /** The route service's answer, for Ferrostar. Null when the route came some other way. */
++    var raw: String? = null
++
+     val totalKm get() = cumKm.last()
+     val totalSec get() = cumSec.last()
+ 
+diff -ruN a/main/java/com/jason/roadtrip/render/CarLayout.kt b/main/java/com/jason/roadtrip/render/CarLayout.kt
+--- a/main/java/com/jason/roadtrip/render/CarLayout.kt
++++ b/main/java/com/jason/roadtrip/render/CarLayout.kt
+@@ -124,7 +124,7 @@
+     }
+ 
+     private fun maps(c: Canvas, w: Int, h: Int, area: RectF, g: Float, d: Float, e: TripEngine, t: Trip) {
+-        val guiding = e.guiding
++        val guiding = e.guiding || com.jason.roadtrip.Gmaps.live
+         if (free && e.driving && System.currentTimeMillis() - freeAt > 20_000) free = false
+         // As far from the top as from the side. Android Auto's buttons are at the other end of that row.
+         // Next to the media card the buttons reach that far, so the turn moves down while they show.
+@@ -183,7 +183,7 @@
+         }
+         if (guiding) ren.turnCard(c, turn, e)
+         if (ren.cam.turn != 0f && (q == null || !narrow)) ren.compass(c, area.right - 20 * d, credit - 36 * d)
+-        val note = e.busy ?: if (e.wxNow) "Weather right now" else null
++        val note = e.busy ?: com.jason.roadtrip.Gmaps.note ?: if (e.wxNow) "Weather right now" else null
+         if (note != null) ren.pill(c, open.left + g, area.top, note)
+         if (q != null) show(c, box, q)
+     }
+diff -ruN a/main/java/com/jason/roadtrip/render/TripRenderer.kt b/main/java/com/jason/roadtrip/render/TripRenderer.kt
+--- a/main/java/com/jason/roadtrip/render/TripRenderer.kt
++++ b/main/java/com/jason/roadtrip/render/TripRenderer.kt
+@@ -388,11 +388,13 @@
+ 
+     /** The next turn: how far, how long, at what time, and what to do. */
+     fun turn(c: Canvas, box: RectF, e: TripEngine) {
++        if (com.jason.roadtrip.Gmaps.live) return com.jason.roadtrip.Gmaps.draw(c, box, dp, p)
+         val t = e.trip ?: return
+         val ahead = e.turnsAhead()
+         val n = ahead.firstOrNull() ?: return
+         val km = n.km - e.kmNow
+         val sec = e.untilTurn(n.km)
++        lanes(c, box, n)
+         val bar = if (sec < 40) Ink.BAR_SOON else Ink.BAR
+         fill(c, box, bar, if (Ink.theme == Theme.STANDARD) bar else Ink.CARD_END)
+         if (box.width() < 460 * dp) return tallTurn(c, box, e, t, n, ahead.getOrNull(1), km, sec)
+@@ -429,6 +431,20 @@
+         }
+     }
+ 
++    /** Which lanes go the right way, just under the turn. */
++    private fun lanes(c: Canvas, box: RectF, n: Turn) {
++        val l = if (n.move == com.jason.roadtrip.core.Move.STOP) emptyList() else com.jason.roadtrip.Ferro.lanes()
++        if (l.isEmpty()) return
++        val w = 36 * dp
++        val r = RectF(box.right - w * l.size - 8 * dp, box.bottom + 6 * dp, box.right, box.bottom + 50 * dp)
++        p.style = Paint.Style.FILL
++        p.color = 0xF0173A57.toInt()
++        c.drawRoundRect(r, 10 * dp, 10 * dp, p)
++        l.forEachIndexed { i, (m, ok) ->
++            Icons.turn(c, m, r.left + 4 * dp + w * (i + .5f), r.centerY(), 30 * dp, if (ok) 0xFFFFFFFF.toInt() else 0xFF5F7E96.toInt(), 0xFF173A57.toInt())
++        }
++    }
++
+     /** The same on a narrow screen: distance and time on top, the instruction across the full width. */
+     private fun tallTurn(c: Canvas, box: RectF, e: TripEngine, t: Trip, n: Turn, after: Turn?, km: Double, sec: Double) {
+         val top = box.top + 30 * dp
+@@ -478,6 +494,7 @@
+ 
+     /** The next turn on a green card: how far, which way, which road, and what follows right after. */
+     fun turnCard(c: Canvas, box: RectF, e: TripEngine) {
++        if (com.jason.roadtrip.Gmaps.live) return com.jason.roadtrip.Gmaps.draw(c, RectF(box.left, box.top, box.right, box.top + 72 * dp), dp, p)
+         val t = e.trip ?: return
+         val l = e.turnsAhead()
+         val n = l.firstOrNull() ?: return
+@@ -490,6 +507,9 @@
+             text(15f, Ink.ON_THEN, false)
+             c.drawText(wrap("Then ${it.text.replaceFirstChar { x -> x.lowercase() }}", b.width() - 54 * dp, 1)[0], b.left + 44 * dp, b.bottom - 11 * dp, p)
+         }
++        val lanesAt = RectF(box.left, box.top, box.left, box.bottom + (if (l.getOrNull(1)?.let { it.km - n.km < .5 } == true) 32 * dp else 0f))
++        lanesAt.right = lanesAt.left + 8 * dp + 36 * dp * com.jason.roadtrip.Ferro.lanes().size
++        lanes(c, lanesAt, n)
+         fill(c, box, Ink.CARD, Ink.CARD_END)
+         Icons.turn(c, n.move, box.left + 36 * dp, box.top + 36 * dp, 50 * dp, Ink.ON_CARD, Ink.CARD)
+         val x = box.left + 72 * dp
+diff -ruN a/main/res/drawable/ic_launcher.xml b/main/res/drawable/ic_launcher.xml
+--- a/main/res/drawable/ic_launcher.xml
++++ b/main/res/drawable/ic_launcher.xml
+@@ -2,7 +2,7 @@
+ <vector xmlns:android="http://schemas.android.com/apk/res/android"
+     android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+     <path android:fillColor="#10202E" android:pathData="M0,0h108v108h-108z" />
+-    <path android:fillColor="#4FB3FF" android:pathData="M46,28h16l18,54h-52z" />
++    <path android:fillColor="#7BD88F" android:pathData="M46,28h16l18,54h-52z" />
+     <path android:fillColor="#10202E" android:pathData="M52.5,34h3l0.6,9h-4.2zM51.5,50h5l0.8,11h-6.6zM50,68h8l0.8,14h-9.6z" />
+     <path android:fillColor="#FFC24B" android:pathData="M74,22m-9,0a9,9 0,1 1,18 0a9,9 0,1 1,-18 0" />
+ </vector>
