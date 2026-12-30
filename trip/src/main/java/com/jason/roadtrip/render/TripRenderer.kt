@@ -270,6 +270,8 @@ class TripRenderer(private val tiles: TileStore) {
         }
     }
 
+    fun kindIcon(k: StopKind): (Canvas, Float, Float, Float) -> Unit = { c, x, y, d -> Icons.own(c, k, x, y, 22 * d, Ink.TEXT, Ink.PANEL) }
+
     private fun stopIcon(c: Canvas, s: Stop, x: Float, y: Float, size: Float) {
         val own = s.own
         if (own != null) Icons.own(c, own, x, y, size, Ink.TEXT, Ink.PANEL)

@@ -4,11 +4,13 @@ import android.graphics.Canvas
 import android.graphics.RectF
 import com.jason.roadtrip.Ahead
 import com.jason.roadtrip.Fuel
+import com.jason.roadtrip.Hunt
 import com.jason.roadtrip.TripEngine
 import com.jason.roadtrip.Versus
 import com.jason.roadtrip.Whereabouts
 import com.jason.roadtrip.core.Risk
 import com.jason.roadtrip.core.Stop
+import com.jason.roadtrip.core.StopKind
 
 /** A list over the map: a title, rows, and maybe a button. [heads] name the columns on the right. */
 class Panel(
@@ -21,7 +23,7 @@ class Panel(
         val key: Any? = null, val icon: ((Canvas, Float, Float, Float) -> Unit)? = null)
 
     /** Taps on the title and the button. */
-    enum class Tap { MORE, BUTTON }
+    enum class Tap { MORE, BUTTON, AGAIN }
 
     /** What each list shows. Only words and numbers here; the drawing is in [TripRenderer.panel]. */
     companion object {
@@ -66,6 +68,21 @@ class Panel(
                     listOf(time(e.timeAt(if (e.driving) e.now() + e.secTo(km).toLong() else plan, km))), key = p) { c, cx, cy, d -> Icons.cup(c, cx, cy, 22 * d, Ink.TEXT) }
             }.ifEmpty { listOf(Line("No place to stop is mapped nearby")) },
             if (asked) Ink.TEXT else Ink.DIM, button = if (asked) "I'm good" else null)
+
+        /** What was looked for along the road ahead. The button goes to another part of it. */
+        fun find(e: TripEngine, icon: (StopKind) -> (Canvas, Float, Float, Float) -> Unit): Panel {
+            val name = Hunt.what?.name ?: ""
+            val l = Hunt.shown(e)
+            val lines = if (Hunt.hits == null) listOf(Line("Looking along the road ahead"))
+                else if (Hunt.failed) listOf(Line("Search isn't answering", "Check the signal, then tap here to try again", key = Tap.AGAIN))
+                else l.map { h ->
+                    val at = time(e.timeAt(Hunt.eta(e, h.km), h.km))
+                    Line(h.title(), listOf("${Math.round(h.km - e.kmNow)} km", if (Hunt.measuring && h.addsMin == null) "…" else h.offText(), h.street()).filter { it.isNotEmpty() }.joinToString(" · "),
+                        listOf(listOf(at.first, at.second).filter { it.isNotEmpty() }.joinToString(" ") to "in ${e.hm((Hunt.eta(e, h.km) - (if (e.driving) e.now() else e.plan?.startEpoch ?: e.now())).toDouble())}"),
+                        key = h, icon = icon(com.jason.roadtrip.net.Search.kindOf(h.place)))
+                }.ifEmpty { listOf(Line("Nothing here", "Tap the button above to look at another part of the road")) }
+            return Panel(name, lines, Ink.TEXT, button = Hunt.label(e, Hunt.where))
+        }
 
         fun fuel(e: TripEngine): Panel {
             val (said, how) = Fuel.verdict(e)

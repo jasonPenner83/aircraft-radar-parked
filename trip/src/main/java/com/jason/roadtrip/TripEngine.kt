@@ -46,7 +46,9 @@ import kotlin.math.abs
 import kotlin.math.exp
 
 /** A point the driver asked to go through: a [stop] they added, or just a point that shapes the route. */
-data class Via(val name: String, val lat: Double, val lon: Double, val stop: Boolean, val km: Double = 0.0, val kind: StopKind = StopKind.PASS) {
+data class Via(val name: String, val lat: Double, val lon: Double, val stop: Boolean, val km: Double = 0.0, val kind: StopKind = StopKind.PASS,
+    /** A town to go past. The point is on the highway there, not in the town. */
+    val past: Boolean = false) {
     val night get() = kind == StopKind.NIGHT
 }
 
@@ -637,7 +639,7 @@ object TripEngine {
     /** Changes what one of the driver's stops is for. */
     fun setKind(at: LatLon, kind: StopKind) {
         if (!begun) trip?.let { past.addLast(it to filling) }
-        trip = trip?.let { t -> t.copy(vias = t.vias.map { if (it.lat == at.lat && it.lon == at.lon) it.copy(kind = kind) else it }) }
+        trip = trip?.let { t -> t.copy(vias = t.vias.map { if (it.lat == at.lat && it.lon == at.lon) it.copy(kind = kind, past = it.past && kind == StopKind.PASS) else it }) }
         replan()
         save()
         changed()
@@ -668,6 +670,33 @@ object TripEngine {
     fun hunted(q: String) {
         val s = q.trim().replace("\n", " ")
         prefs.edit().putString("hunts", (listOf(s) + hunts.filter { !it.equals(s, true) }).take(6).joinToString("\n")).apply()
+    }
+
+    /** Names to look for with one tap, in the driver's own order. */
+    var favourites: List<String>
+        get() = (prefs.getString("favourites", null) ?: "A&W\nTim Hortons").split("\n").filter { it.isNotEmpty() }
+        set(l) = prefs.edit().putString("favourites", l.map { it.trim().replace("\n", " ") }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }.take(12).joinToString("\n")).apply()
+
+    /**
+     * Keeps the trip on the highway it takes past the town [p], and remembers the town. A stop in that town's
+     * centre at [instead] goes, and the road is worked out without it first. Returns what's wrong, if anything.
+     */
+    fun goPast(p: Place, instead: LatLon? = null): String? {
+        val t = trip ?: return null
+        val far = "The route doesn't come near ${p.name}. Add it as a town to go into instead."
+        if (instead == null && t.route.snap(LatLon(p.lat, p.lon), kmNow).offKm > 25) return far
+        val from = origin(t)
+        val left = t.vias.filter { it.km > kmNow }
+        val base = left.filter { instead == null || it.lat != instead.lat || it.lon != instead.lon }
+        swap(t, from, {
+            val r = if (base.size == left.size) t.route else router(listOf(from) + base.map { LatLon(it.lat, it.lon) } + LatLon(t.dest.lat, t.dest.lon), Double.NaN)
+            val at = r.snap(LatLon(p.lat, p.lon), if (r === t.route) kmNow else 0.0)
+            if (at.offKm > 25) throw java.io.IOException(far)
+            val on = r.pointAt(at.km)
+            val i = place(r, base).count { it.km < at.km }
+            base.toMutableList().apply { add(i, Via(p.name, on.lat, on.lon, true, past = true)) }
+        }, "Going past ${p.name}")
+        return null
     }
 
     /** Runs the route right up to a planned stop, which becomes the driver's own. */
@@ -1129,7 +1158,7 @@ object TripEngine {
     /** Turns and the driver's own stops, from here on. */
     fun turnsAhead(): List<Turn> {
         val t = trip ?: return emptyList()
-        val own = t.vias.filter { it.stop && it.km > kmNow + .015 && it.km < t.route.totalKm - .05 }
+        val own = t.vias.filter { it.stop && !it.past && it.km > kmNow + .015 && it.km < t.route.totalKm - .05 }
             .map { Turn(it.km, Move.STOP, "Arrive at ${it.name}", "", "You're at ${it.name}") }
         return (t.route.turns.filter { it.km > kmNow + .015 } + own).sortedBy { it.km }
     }

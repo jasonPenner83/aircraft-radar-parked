@@ -23,6 +23,7 @@ import com.jason.roadtrip.core.StopKind
 import com.jason.roadtrip.net.Place
 import com.jason.roadtrip.net.Search
 import com.jason.roadtrip.core.Settings
+import com.jason.roadtrip.Hunt
 import com.jason.roadtrip.render.CarLayout
 import com.jason.roadtrip.render.Theme
 import androidx.core.graphics.drawable.IconCompat
@@ -96,9 +97,11 @@ class MoreScreen(ctx: CarContext, private val open: (CarLayout.Side) -> Unit, pr
             screenManager.popToRoot()
         }
         if (trip) {
-            list.addItem(line("Add a stop", "Food, fuel, sleep, a place by name or a new destination", R.drawable.ic_search, true) { screenManager.push(MenuScreen(carContext)) })
+            list.addItem(line("Find food or a place", "By name or kind, anywhere on the road ahead", R.drawable.ic_burger, true) {
+                screenManager.push(HuntScreen(carContext) { show(CarLayout.Side.FIND) })
+            })
+            list.addItem(line("Add a stop", "Food, fuel or sleep in a town you pick, or a new destination", R.drawable.ic_search, true) { screenManager.push(MenuScreen(carContext)) })
             list.addItem(line("Fuel", "Stations ahead, and whether the tank lasts", R.drawable.ic_fuel) { show(CarLayout.Side.FUEL) })
-            list.addItem(line("Everything ahead", "Stops, weather and road reports in order", R.drawable.ic_list, true) { screenManager.push(AheadScreen(carContext)) })
             list.addItem(line("Whole route", "The compass button goes back to the truck", R.drawable.ic_route) {
                 whole()
                 screenManager.popToRoot()
@@ -115,6 +118,34 @@ private fun Screen.line(title: String, text: String, image: Int, opens: Boolean 
 
 private fun page(title: String, list: ItemList.Builder): Template =
     ListTemplate.Builder().setTitle(title).setHeaderAction(Action.BACK).setSingleList(list.build()).build()
+
+/** What to look for along the road ahead. The keyboard only opens while parked, so favourites and kinds can be tapped. */
+class HuntScreen(ctx: CarContext, private val done: () -> Unit) : Screen(ctx) {
+    private fun go(w: Hunt.What) {
+        if (w.name.isBlank()) return
+        Hunt.start(TripEngine, w)
+        done()
+    }
+
+    override fun onGetTemplate(): Template {
+        val list = ItemList.Builder()
+        for (w in choices()) list.addItem(Row.Builder().setTitle(w.name)
+            .setImage(icon(if (w.tags.isEmpty()) R.drawable.ic_search else when (w.name) { "Coffee" -> R.drawable.ic_cup; "Restaurant" -> R.drawable.ic_meal; else -> R.drawable.ic_burger }), Row.IMAGE_TYPE_ICON)
+            .setOnClickListener { go(w) }.build())
+        return SearchTemplate.Builder(object : SearchTemplate.SearchCallback {
+            override fun onSearchTextChanged(s: String) = Unit
+            override fun onSearchSubmitted(s: String) = go(Hunt.what(s))
+        }).setHeaderAction(Action.BACK).setSearchHint("Find on the road ahead").setShowKeyboardByDefault(false).setItemList(list.build()).build()
+    }
+
+    companion object {
+        /** Six fit: the first four favourites, then kinds of places, then what was looked for before. */
+        fun choices(): List<Hunt.What> {
+            val fav = TripEngine.favourites.take(4).map { Hunt.What(it) }
+            return (fav + Hunt.TYPES + (TripEngine.hunts + NamedScreen.COMMON).map { Hunt.What(it) }).distinctBy { it.name.lowercase() }.take(6)
+        }
+    }
+}
 
 /** What can be changed from the truck. The phone has the rest. */
 class SettingsScreen(ctx: CarContext) : Screen(ctx) {

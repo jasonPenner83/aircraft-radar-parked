@@ -107,6 +107,18 @@ class LiveTest {
             }
         }
         TripEngine.setForTest(t, Settings(), 125.0, 0.0, false, wpg, Double.NaN)
+        // Along the whole road, without a stop to look around.
+        for (q in listOf("A&W", "Fast food")) runCatching {
+            Thread.sleep(1500)
+            val t1 = System.currentTimeMillis()
+            val all = Hunt.search(TripEngine, Hunt.what(q))
+            println("LIVE ahead $q: ${all.size} in ${System.currentTimeMillis() - t1} ms, " + all.groupingBy { it.town }.eachCount())
+            for (w in listOf(Hunt.Where.ROAD, Hunt.Where.M90)) {
+                val t2 = System.currentTimeMillis()
+                for ((h, m) in Hunt.measure(TripEngine, r, all, w)) h.addsMin = m
+                println("LIVE ahead $q ${Hunt.label(TripEngine, w)} (${System.currentTimeMillis() - t2} ms): " + Hunt.list(TripEngine, all, w).take(8).map { "${it.title()} ${it.km.toInt()} km ${it.offText()} ${it.street()}" })
+            }
+        }.onFailure { println("LIVE ahead $q failed $it") }
         for ((name, km, kmh) in listOf(Triple("live-start", 0.0, Double.NaN), Triple("live-highway", 150.0, 118.0))) {
             TripEngine.setForTest(t, Settings(), 70.0, km, true, r.pointAt(km), kmh)
             draw(name)

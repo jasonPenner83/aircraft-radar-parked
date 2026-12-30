@@ -41,6 +41,11 @@ It's a Car App Library app in the navigation category, so unlike the parked apps
 - **Gauge cluster**: a truck that shows Android Auto's next turn between the gauges also gets the next stop with its arrival
   time, and warnings (snow, closed roads), eight seconds at a time in place of the street name. Only while this app gives the
   directions and the next turn is over 10 km away. Settings on the phone turns it off.
+- **Find food or a place** looks along the road ahead, by name or kind (fast food, restaurant, coffee), without needing a stop there first. Each
+  place shows its town, distance, what it adds to the drive and when you'd be there. The button on the list goes from the whole route to around 30, 60,
+  90 or 120 minutes from now and to the next stop. Favourites are one tap; the first four show in the truck. A name is looked for up to 600 km ahead, a kind up to 320 km.
+- **Go past or go into a town**: adding a town on the phone asks which. Going past keeps the trip on the highway it already takes there, and
+  the town still counts as a place to look for food around.
 - **Search around a stop**: looks for a place by name around any stop or town, such as every A&W in a city, and puts the one that adds
   the least driving first. In the truck, earlier searches and common names can be tapped, since the keyboard only opens while parked.
 - **Themes** for the truck screen: standard, LCARS, Vice, glass cockpit, Cyber and Aurora. Pick one under Settings on the phone, or with the

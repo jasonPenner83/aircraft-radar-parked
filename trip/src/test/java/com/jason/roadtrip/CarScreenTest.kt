@@ -22,6 +22,7 @@ import com.jason.roadtrip.core.Road
 import com.jason.roadtrip.core.RoadReport
 import com.jason.roadtrip.core.Route
 import com.jason.roadtrip.core.Settings
+import com.jason.roadtrip.net.Along
 import com.jason.roadtrip.net.Place
 import com.jason.roadtrip.render.CarLayout
 import com.jason.roadtrip.render.TileStore
@@ -655,6 +656,86 @@ class CarScreenTest {
         TripEngine.onAsk = null
         TripEngine.wallClock = { System.currentTimeMillis() / 1000 }
         TripEngine.endDrive()
+    }
+
+    /** Places [km] along the made-up route, a little beside it. */
+    private fun beside(km: Double, name: String, type: String = "fast_food", detail: String = "", off: Double = .01) =
+        TripEngine.trip!!.route.pointAt(km).let { Place(name, detail, it.lat + off, it.lon).also { p -> p.type = type } }
+
+    @Test fun findsFoodOnTheRoadAhead() {
+        val base = now
+        TripEngine.wallClock = { base }
+        choose(90.0)
+        val (f, d, w) = Triple(Hunt.fetch, Hunt.detours, Hunt.pause)
+        Hunt.pause = {}
+        val asked = ArrayList<List<Pair<Double, Double>>>()
+        val l = listOf(beside(30.0, "A&W"), beside(82.0, "A&W", detail = "Saskatchewan Avenue, Portage la Prairie"), beside(204.0, "A&W", off = .03), beside(204.0, "A&W", off = .0301),
+            beside(208.0, "A&W", detail = "Victoria Avenue, Brandon"), beside(455.0, "A&W"), beside(300.0, "A&W", off = .3))
+        Hunt.fetch = { _, parts, _ -> asked += parts; l }
+        Hunt.detours = { _, p, _ -> p.map { q -> if (q.lat == l[4].lat) 9.0 else 3.0 } }
+        Hunt.start(TripEngine, Hunt.what("A&W"))
+        assertNull(Hunt.hits)
+        settle { Hunt.hits != null && !Hunt.measuring }
+        // Not the one behind the truck, the one 30 km off the road, or the second dot for the same building.
+        assertEquals(listOf(82, 204, 208, 455), Hunt.hits!!.map { Math.round(it.km).toInt() })
+        println("HUNT " + Hunt.shown(TripEngine).map { "${it.title()} ${it.km.toInt()} ${it.offText()}" } + " $asked")
+        assertEquals(208, Hunt.shown(TripEngine).last().km.let { Math.round(it).toInt() })
+        shot("find", side = CarLayout.Side.FIND); shot("find-card", side = CarLayout.Side.FIND, safe = wide())
+        // Around 90 minutes from now, the closest to that time comes first.
+        repeat(3) { Hunt.next(TripEngine) }
+        assertEquals(Hunt.Where.M90, Hunt.where)
+        settle { !Hunt.measuring }
+        val at90 = Hunt.shown(TripEngine)
+        assertEquals(setOf(204, 208), at90.map { Math.round(it.km).toInt() }.toSet())
+        shot("find-90", side = CarLayout.Side.FIND)
+        assertEquals("In 1 h 30 min", Hunt.label(TripEngine, Hunt.where))
+        repeat(2) { Hunt.next(TripEngine) }
+        assertEquals("Near Regina", Hunt.label(TripEngine, Hunt.where))
+        settle { !Hunt.measuring }
+        shot("find-none", side = CarLayout.Side.FIND)
+        val old = TripEngine.router
+        val r = TripEngine.trip!!.route
+        TripEngine.router = { _, _ -> r }
+        Hunt.take(TripEngine, at90.first())
+        settle { TripEngine.trip!!.vias.any { it.name == "A&W" && it.kind == StopKind.FAST_FOOD } }
+        TripEngine.router = old
+        // No answer at all.
+        Hunt.fetch = { _, _, _ -> throw java.io.IOException("no signal") }
+        Hunt.start(TripEngine, Hunt.what("fast food"))
+        settle { Hunt.hits != null }
+        assertTrue(Hunt.failed)
+        shot("find-failed", side = CarLayout.Side.FIND)
+        val q = Along.aheadQuery(listOf(listOf(LatLon(50.0, -100.0), LatLon(50.0, -101.0))), "A&W", emptyList())
+        println("QUERY $q")
+        assertTrue(q.contains("[name~\"A.{0,5}W\",i]") && q.contains("(around:12000,50.0000,-100.0000,50.0000,-101.0000)"))
+        Hunt.fetch = f; Hunt.detours = d; Hunt.pause = w
+        val names = com.jason.roadtrip.car.HuntScreen.choices().map { it.name }
+        println("CHOICES $names"); assertEquals(6, names.size); assertEquals("A&W", names[0])
+        TripEngine.wallClock = { System.currentTimeMillis() / 1000 }
+        TripEngine.endDrive()
+    }
+
+    @Test fun goesPastATownOnTheHighway() {
+        choose(90.0, 0.0)
+        val t = TripEngine.trip!!
+        val old = TripEngine.router
+        var sent = emptyList<LatLon>()
+        TripEngine.router = { pts, _ -> sent = pts; t.route }
+        val p = t.route.pointAt(350.0)
+        TripEngine.goPast(Place("Moosomin", "", p.lat + .05, p.lon))
+        settle { TripEngine.trip!!.vias.any { it.past } }
+        val v = TripEngine.trip!!.vias.single()
+        // The point is on the road, not in the town.
+        assertTrue(com.jason.roadtrip.core.Geo.km(v.lat, v.lon, p.lat, p.lon) < 2.5)
+        assertTrue(t.route.snap(LatLon(v.lat, v.lon)).offKm < .05)
+        assertTrue(sent.contains(LatLon(v.lat, v.lon)))
+        assertEquals("Moosomin", Hunt.anchor(TripEngine)!!.second)
+        assertTrue(TripEngine.turnsAhead().none { it.text == "Arrive at Moosomin" })
+        assertEquals(v, Edits.vias(Edits.json(listOf(v))).single())
+        // A town the road doesn't come near is refused.
+        assertNotNull(TripEngine.goPast(Place("Elsewhere", "", p.lat + 1, p.lon)))
+        assertEquals(1, TripEngine.trip!!.vias.size)
+        TripEngine.router = old
     }
 
     @Test fun theTruckMenuChangesTheReminders() {

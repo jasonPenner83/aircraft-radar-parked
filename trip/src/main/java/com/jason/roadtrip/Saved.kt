@@ -37,10 +37,10 @@ data class Saved(
 
 /** Changes to the list of places a trip goes through. */
 object Edits {
-    fun json(l: List<Via>) = JSONArray(l.map { JSONArray().put(it.name).put(it.lat).put(it.lon).put(it.stop).put(it.km).put(it.kind.name) })
+    fun json(l: List<Via>) = JSONArray(l.map { JSONArray().put(it.name).put(it.lat).put(it.lon).put(it.stop).put(it.km).put(it.kind.name).put(it.past) })
 
     fun vias(a: JSONArray): List<Via> = (0 until a.length()).map { i ->
-        a.getJSONArray(i).let { Via(it.getString(0), it.getDouble(1), it.getDouble(2), it.getBoolean(3), it.getDouble(4), kind(it.optString(5))) }
+        a.getJSONArray(i).let { Via(it.getString(0), it.getDouble(1), it.getDouble(2), it.getBoolean(3), it.getDouble(4), kind(it.optString(5)), it.optBoolean(6)) }
     }
 
     /** Older files say true or false for "overnight" here. */

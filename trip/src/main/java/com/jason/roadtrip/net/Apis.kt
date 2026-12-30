@@ -451,10 +451,12 @@ object Along {
             "node[place~\"^(city|town|village)$\"](around:8000,$pts););out center tags;"
     }
 
+    private fun pattern(q: String) = q.trim().split(Regex("\\s+(?:and|&)\\s+|\\s*&\\s*|[\\s\"'’\\\\]+")).filter { it.isNotEmpty() }
+        .joinToString(".{0,5}") { Regex("[^\\p{L}\\p{N}]").replace(it, ".") }
+
     /** Everything around [p] with [q] in its name, whichever way "and" is written. */
     fun named(p: LatLon, q: String): List<Place> {
-        val words = q.trim().split(Regex("\\s+(?:and|&)\\s+|\\s*&\\s*|[\\s\"'’\\\\]+")).filter { it.isNotEmpty() }.map { Regex("[^\\p{L}\\p{N}]").replace(it, ".") }
-        val body = "data=" + enc("[out:json][timeout:15];nwr[name~\"${words.joinToString(".{0,5}")}\",i][!highway][!place](around:15000,${f4(p.lat)},${f4(p.lon)});out center tags 60;")
+        val body = "data=" + enc("[out:json][timeout:15];nwr[name~\"${pattern(q)}\",i][!highway][!place](around:15000,${f4(p.lat)},${f4(p.lon)});out center tags 60;")
         var last: Throwable? = null
         for (h in HOSTS) runCatching {
             val r = String(Http.bytes(h, body.toByteArray(), "application/x-www-form-urlencoded", 15_000))
@@ -462,6 +464,74 @@ object Along {
             return places(r)
         }.onFailure { last = it }
         throw last!!
+    }
+
+    /**
+     * Places along parts of the route, by name, or by kind when there are [tags]. Overpass knows the most but is often busy,
+     * and Photon is quick but trips over some names, so a name is looked up in both.
+     */
+    fun ahead(route: Route, parts: List<Pair<Double, Double>>, name: String, tags: List<String>): List<Place> {
+        val lines = parts.map { (a, b) -> Geo.simplify(listOf(route.pointAt(a)) + route.pts.filterIndexed { i, _ -> route.cumKm[i] > a && route.cumKm[i] < b } + route.pointAt(b), .8) }
+        val job = java.util.concurrent.FutureTask { overpass(aheadQuery(lines, name, tags)) }
+        Thread(job).start()
+        val quick = if (tags.isNotEmpty()) null else runCatching { photonAhead(route, parts, name) }
+        val full = runCatching { job.get().let { places(it) } }
+        if (tags.isNotEmpty()) return full.getOrElse { photonKinds(route, parts, tags) }.filter { it.name.isNotEmpty() }
+        if (quick!!.isFailure && full.isFailure) throw full.exceptionOrNull()!!
+        return Search.called(full.getOrDefault(emptyList()) + quick.getOrDefault(emptyList()), name)
+    }
+
+    fun aheadQuery(lines: List<List<LatLon>>, name: String, tags: List<String>): String {
+        val all = lines.flatten()
+        val box = "${f4(all.minOf { it.lat } - .15)},${f4(all.minOf { it.lon } - .25)},${f4(all.maxOf { it.lat } + .15)},${f4(all.maxOf { it.lon } + .25)}"
+        val sel = if (tags.isNotEmpty()) listOf("[amenity~\"^(${tags.joinToString("|")})$\"][name]" to 5000)
+            else listOf("amenity", "shop", "tourism", "leisure").map { "[$it][name~\"${pattern(name)}\",i]" to 12000 }
+        return "[out:json][timeout:20][bbox:$box];(" + lines.joinToString("") { l ->
+            val pts = l.joinToString(",") { "${f4(it.lat)},${f4(it.lon)}" }
+            sel.joinToString("") { (s, r) -> "nwr$s(around:$r,$pts);" }
+        } + ");out center tags 600;"
+    }
+
+    private fun overpass(q: String): String {
+        val body = "data=" + enc(q)
+        var last: Throwable? = null
+        for (h in HOSTS) runCatching {
+            val r = String(Http.bytes(h, body.toByteArray(), "application/x-www-form-urlencoded", 15_000, 18_000))
+            if (!complete(r)) throw java.io.IOException("incomplete")
+            return r
+        }.onFailure { last = it }
+        throw last!!
+    }
+
+    private fun photonAhead(route: Route, parts: List<Pair<Double, Double>>, name: String): List<Place> {
+        val out = ArrayList<Place>()
+        for ((a, b) in parts) {
+            var km = a
+            while (km < b) {
+                val to = minOf(b, km + 150)
+                val l = (0..15).map { route.pointAt(km + (to - km) * it / 15) }
+                val box = "${f4(l.minOf { it.lon } - .15)},${f4(l.minOf { it.lat } - .1)},${f4(l.maxOf { it.lon } + .15)},${f4(l.maxOf { it.lat } + .1)}"
+                val mid = l[7]
+                out += Search.parse(Http.get("https://photon.komoot.io/api/?limit=50&lang=en&q=${enc(name)}&lat=${f4(mid.lat)}&lon=${f4(mid.lon)}&bbox=$box"))
+                km = to
+                Thread.sleep(300)
+            }
+        }
+        return out
+    }
+
+    private fun photonKinds(route: Route, parts: List<Pair<Double, Double>>, tags: List<String>): List<Place> {
+        val out = ArrayList<Place>()
+        for ((a, b) in parts) {
+            var km = a + 10
+            while (km < b) {
+                val p = route.pointAt(km)
+                out += Search.parse(Http.get("https://photon.komoot.io/reverse?lat=${f4(p.lat)}&lon=${f4(p.lon)}&radius=16&limit=50&lang=en" + tags.joinToString("") { "&osm_tag=amenity:$it" }))
+                km += 28
+                Thread.sleep(300)
+            }
+        }
+        return out
     }
 
     internal fun places(body: String): List<Place> {

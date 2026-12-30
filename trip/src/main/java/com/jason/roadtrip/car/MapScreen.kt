@@ -20,6 +20,7 @@ import androidx.lifecycle.LifecycleOwner
 import com.jason.roadtrip.Ahead
 import com.jason.roadtrip.DriveService
 import com.jason.roadtrip.Fuel
+import com.jason.roadtrip.Hunt
 import com.jason.roadtrip.R
 import com.jason.roadtrip.TripEngine
 import com.jason.roadtrip.Whereabouts
@@ -144,7 +145,12 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
         val from = layout.side
         when (what) {
             Panel.Tap.MORE -> layout.turn(1, true)
+            Panel.Tap.AGAIN -> Hunt.again(TripEngine)
             Panel.Tap.BUTTON -> when (from) {
+                CarLayout.Side.FIND -> {
+                    Hunt.next(TripEngine)
+                    layout.page = 0
+                }
                 CarLayout.Side.WEATHER -> screenManager.push(AheadScreen(carContext))
                 CarLayout.Side.FUEL -> {
                     TripEngine.filledUp()
@@ -160,6 +166,11 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
                 ?.let { screenManager.push(if (it.stop != null) StopScreen(carContext, it) else OwnScreen(carContext, it)) }
             is Place -> {
                 toast(TripEngine.restSoon(what))
+                open(null)
+            }
+            is Hunt.Hit -> {
+                Hunt.take(TripEngine, what)
+                toast("Added ${what.title()}")
                 open(null)
             }
             is Fuel.Station -> {

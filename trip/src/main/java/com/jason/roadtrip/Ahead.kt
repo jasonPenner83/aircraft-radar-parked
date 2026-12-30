@@ -135,7 +135,7 @@ object Ahead {
             if (p.stops.any { it.lat == v.lat && it.lon == v.lon }) continue
             val eta = p.etaAt(v.km)
             val time = e.timeAt(eta, v.km)
-            out += Item(Kind.STOP, v.km, time, v.name, "$time  ${v.name}", "Your stop, in ${(v.km - e.kmNow).toInt()} km",
+            out += Item(Kind.STOP, v.km, time, v.name, "$time  ${v.name}", "${if (v.past) "Going past" else "Your stop"}, in ${(v.km - e.kmNow).toInt()} km",
                 t.wxNear(v.km)?.at(eta), LatLon(v.lat, v.lon), own = StopKind.PASS)
         }
         for (r in t.report?.roads ?: emptyList()) {

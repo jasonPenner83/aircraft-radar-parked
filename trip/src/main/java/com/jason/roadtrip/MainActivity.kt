@@ -277,7 +277,7 @@ class MainActivity : Activity() {
         clearSearch()
         when (what) {
             Pick.TRIP -> TripEngine.planTrip(p)
-            Pick.STOP -> if (kind != null) TripEngine.addStop(p, kind) else kindDialog(p.name) { TripEngine.addStop(p, it) }
+            Pick.STOP -> if (kind != null) TripEngine.addStop(p, kind) else townOr(p) { TripEngine.addStop(p, it) }
             Pick.START -> TripEngine.startFrom(p)
             Pick.END -> TripEngine.reshape(ahead(), p)
         }
@@ -596,7 +596,7 @@ class MainActivity : Activity() {
                 if (i < stops.size - 1) "↓" to { e.reshape(Edits.move(ahead(), v, 1)) } else null,
             )
             val name = if (v.stop) v.name else "Route point" + com.jason.roadtrip.core.Planner.townNear(t.towns, v.km).let { if (it.isEmpty()) "" else " near $it" }
-            body.addView(place(name, if (v.stop) v.kind.label else "Keeps the route on this road", v,
+            body.addView(place(name, if (v.past) "Going past, on the highway" else if (v.stop) v.kind.label else "Keeps the route on this road", v,
                 moves + ("✕" to { e.reshape(ahead() - v) })) { change { pointDialog(v) } })
         }
         body.addView(place("To ${t.dest.name}", "Tap to change", null) { startPicking(Pick.END, "Where to instead?") })
@@ -634,6 +634,8 @@ class MainActivity : Activity() {
         val at = LatLon(v.lat, v.lon)
         menu(if (v.stop) v.name else "Route point", listOfNotNull(
             if (v.stop) "Change what it's for (${v.kind.label.lowercase()})" to { kindDialog(v.name) { e.setKind(at, it) } } else null,
+            if (v.stop && !v.past && v.kind == StopKind.PASS && e.trip?.towns?.any { it.name == v.name } == true)
+                "Go past ${v.name} instead" to { change { e.goPast(Place(v.name, "", v.lat, v.lon), at) } } else null,
             (if (v.stop) "Remove this stop" else "Remove this point") to { change { e.removeStop(at) } },
         ))
     }
@@ -650,7 +652,7 @@ class MainActivity : Activity() {
         }
         if (e.trip == null) return menu("Here", listOf("Plan a trip to here" to { named { clearSearch(); e.planTrip(it) } }))
         menu("Here", listOfNotNull(
-            "Add a stop here" to { named { at -> kindDialog(at.name) { k -> change { e.addStop(at, k) } } } },
+            "Add a stop here" to { named { at -> townOr(at) { k -> change { e.addStop(at, k) } } } },
             "Run the route through here" to { change { e.pull(p, TripMapView.least(zoom), TripMapView.reach(zoom, p.lat), Double.NaN, null) } },
             if (e.driving || e.kmNow >= 1) null else "Start here" to { named { e.startFrom(it) } },
             "Make this the destination" to { named { e.reshape(ahead(), it) } },
@@ -746,9 +748,72 @@ class MainActivity : Activity() {
     private fun addDialog() {
         val kinds = listOf(StopKind.FAST_FOOD, StopKind.RESTAURANT, StopKind.FUEL, StopKind.BREAK, StopKind.NIGHT)
         AlertDialog.Builder(this).setTitle("What kind of stop?")
-            .setItems(arrayOf("Fast food", "Restaurant", "Gas", "Break", "Overnight (suggests hotels)", "A place I know")) { _, w ->
-                if (w == kinds.size) startAddingStop(null) else spotDialog(kinds[w])
+            .setItems(arrayOf("Find food or a place on the road ahead", "Fast food in a town", "Restaurant in a town", "Gas", "Break", "Overnight (suggests hotels)", "A town or a place I know")) { _, i ->
+                val w = i - 1
+                if (i == 0) findDialog() else if (w == kinds.size) startAddingStop(null) else spotDialog(kinds[w])
             }.show()
+    }
+
+    /** Looks along the road ahead: first what for, then which part of it. */
+    private fun findDialog() {
+        val names = (TripEngine.favourites + Hunt.TYPES.map { it.name } + TripEngine.hunts).distinctBy { it.lowercase() }
+        AlertDialog.Builder(this).setTitle("What are you looking for?").setItems((names + "Type a name…").toTypedArray()) { _, w ->
+            if (w < names.size) whereDialog(Hunt.what(names[w])) else {
+                val box = EditText(this).apply { hint = "A&W, Costco, playground…"; isSingleLine = true }
+                AlertDialog.Builder(this).setTitle("Find on the road ahead").setView(box).setNegativeButton("Cancel", null)
+                    .setPositiveButton("Next") { _, _ -> if (box.text.isNotBlank()) whereDialog(Hunt.what(box.text.toString())) }.show()
+            }
+        }.setNeutralButton("Edit favourites") { _, _ -> favouritesDialog() }.show()
+    }
+
+    private fun favouritesDialog() {
+        val box = EditText(this).apply {
+            setText(TripEngine.favourites.joinToString("\n"))
+            minLines = 4
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        }
+        AlertDialog.Builder(this).setTitle("Favourites, one on each line").setMessage("The first four show in the truck.").setView(box)
+            .setNegativeButton("Cancel", null).setPositiveButton("Save") { _, _ -> TripEngine.favourites = box.text.toString().split("\n") }.show()
+    }
+
+    private fun whereDialog(what: Hunt.What) {
+        val all = Hunt.Where.entries
+        AlertDialog.Builder(this).setTitle("${what.name}: where?").setItems(all.map {
+            Hunt.label(TripEngine, it) + if (it.min == 0 || TripEngine.driving) "" else " of driving"
+        }.toTypedArray()) { _, w -> findAhead(what, all[w]) }.show()
+    }
+
+    private fun findAhead(what: Hunt.What, where: Hunt.Where) {
+        val e = TripEngine
+        val r = e.trip?.route ?: return
+        if (what.tags.isEmpty()) e.hunted(what.name)
+        toast("Looking for ${what.name.lowercase().let { if (what.tags.isEmpty()) what.name else it }}")
+        io.execute {
+            val f = runCatching { Hunt.search(e, what).let { it to Hunt.measure(e, r, it, where) } }
+            main.post {
+                if (isFinishing || isDestroyed || e.trip?.route !== r) return@post
+                val (all, adds) = f.getOrNull() ?: return@post toast("Search isn't answering. Check your connection.")
+                for ((h, m) in adds) h.addsMin = m
+                val l = Hunt.list(e, all, where)
+                if (l.isEmpty()) return@post toast("Nothing found there. Try another part of the road.")
+                val fresh = what.tags.isEmpty() && e.favourites.none { it.equals(what.name, true) }
+                AlertDialog.Builder(this).setTitle("${what.name}, ${Hunt.label(e, where).replaceFirstChar { it.lowercase() }}")
+                    .setItems(l.map { h -> "${h.title()}\n${listOf(e.timeAt(Hunt.eta(e, h.km), h.km), h.offText(), "${Math.round(h.km - e.kmNow)} km", h.street()).filter { it.isNotEmpty() }.joinToString(" · ")}" }.toTypedArray()) { _, w ->
+                        Hunt.take(e, l[w])
+                        toast("Added ${l[w].title()}")
+                    }.apply { if (fresh) setNeutralButton("Make ${what.name} a favourite") { _, _ -> e.favourites = e.favourites + what.name } }.show()
+            }
+        }
+    }
+
+    /** A town can be gone past or into. Anything else is just a stop. */
+    private fun townOr(p: Place, f: (StopKind) -> Unit) {
+        if (p.type !in listOf("city", "town", "village", "hamlet")) return kindDialog(p.name, f)
+        menu(p.name, listOf(
+            "Go past ${p.name}\nStays on the highway. You can still look for food there." to { change { TripEngine.goPast(p)?.let { toast(it) } } },
+            "Go into ${p.name}\nRuns the route through the centre." to { f(StopKind.PASS) },
+            "Stop there" to { kindDialog(p.name, f) },
+        ))
     }
 
     /** Which town, by the time you'd be there. */
@@ -854,6 +919,8 @@ class MainActivity : Activity() {
         if (kind != StopKind.PASS) opts += (if (kind == StopKind.NIGHT) "Suggest hotels around here" else "Pick another place around here") to { nearDialog(kind, i.km, i.name, at) }
         opts += "Search around here" to { nameDialog(i.km, i.name, at) }
         opts += "Navigate there in Google Maps" to go
+        val town = TripEngine.trip?.let { t -> t.vias.any { it.lat == at.lat && it.lon == at.lon && !it.past } && t.towns.any { it.name == i.name } } == true
+        if (town && kind == StopKind.PASS) opts += "Go past ${i.name} instead" to { TripEngine.goPast(Place(i.name, "", at.lat, at.lon), at) }
         opts += "Change what it's for (${kind.label.lowercase()})" to { kindDialog(i.name) { TripEngine.setKind(at, it) } }
         opts += "Remove this stop" to { TripEngine.removeStop(at) }
         AlertDialog.Builder(this).setTitle(i.name).setItems(opts.map { it.first }.toTypedArray()) { _, w -> opts[w].second() }.show()

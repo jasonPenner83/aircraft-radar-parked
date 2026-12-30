@@ -15,7 +15,7 @@ import com.jason.roadtrip.core.LatLon
 class CarLayout(private val ren: TripRenderer) {
     /** The whole route on the plain map, instead of the truck. */
     var overview = false
-    enum class Side { STOPS, WEATHER, INFO, REST, FUEL }
+    enum class Side { STOPS, WEATHER, INFO, REST, FUEL, FIND }
 
     /** The open list. */
     var side: Side? = null
@@ -108,6 +108,7 @@ class CarLayout(private val ren: TripRenderer) {
         Side.INFO -> Panel.info(e)
         Side.REST -> Panel.rest(e, asked)
         Side.FUEL -> Panel.fuel(e)
+        Side.FIND -> Panel.find(e, ren::kindIcon)
     }
 
     private fun show(c: Canvas, box: RectF, q: Panel) {
