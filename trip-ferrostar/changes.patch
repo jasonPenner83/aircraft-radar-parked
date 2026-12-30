@@ -42,25 +42,25 @@ diff -ruN a/main/AndroidManifest.xml b/main/AndroidManifest.xml
 diff -ruN a/main/java/com/jason/roadtrip/MainActivity.kt b/main/java/com/jason/roadtrip/MainActivity.kt
 --- a/main/java/com/jason/roadtrip/MainActivity.kt
 +++ b/main/java/com/jason/roadtrip/MainActivity.kt
-@@ -293,7 +293,7 @@
+@@ -299,7 +299,7 @@
          if (e.guiding) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
          else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
          // Rebuild the list only when something in it changed, not on every GPS fix.
--        val key = "${e.busy}|${e.error}|${e.driving}|${e.trip?.hashCode()}|${e.trip?.report?.at}|${e.plan?.hashCode()}|${e.wxNow}|${e.fuelPct()?.toInt()}|${e.truckAt}|${e.saved.hashCode()}|${e.editing}|${e.canUndo}|${ways?.hashCode()}|${ways?.now}|${e.startGapKm() > 5}|${e.guide}|${e.held}"
-+        val key = "${e.busy}|${e.error}|${e.driving}|${e.trip?.hashCode()}|${e.trip?.report?.at}|${e.plan?.hashCode()}|${e.wxNow}|${e.fuelPct()?.toInt()}|${e.truckAt}|${e.saved.hashCode()}|${e.editing}|${e.canUndo}|${ways?.hashCode()}|${ways?.now}|${e.startGapKm() > 5}|${e.guide}|${e.held}|${Ferro.label}|${Gmaps.on}"
+-        val key = "${e.busy}|${e.error}|${e.driving}|${e.trip?.hashCode()}|${e.trip?.report?.at}|${e.plan?.hashCode()}|${e.wxNow}|${e.fuelPct()?.toInt()}|${e.truckAt}|${e.saved.hashCode()}|${e.editing}|${e.canUndo}|${ways?.hashCode()}|${ways?.now}|${e.startGapKm() > 5}|${e.guide}|${e.held}|$page|${e.opening}"
++        val key = "${e.busy}|${e.error}|${e.driving}|${e.trip?.hashCode()}|${e.trip?.report?.at}|${e.plan?.hashCode()}|${e.wxNow}|${e.fuelPct()?.toInt()}|${e.truckAt}|${e.saved.hashCode()}|${e.editing}|${e.canUndo}|${ways?.hashCode()}|${ways?.now}|${e.startGapKm() > 5}|${e.guide}|${e.held}|$page|${e.opening}|${Ferro.label}|${Gmaps.on}"
          if (key == lastKey) return
          lastKey = key
          body.removeAllViews()
-@@ -374,7 +374,7 @@
-             button(if (t.arriveBy > 0) "By ${e.timeAt(t.arriveBy, t.route.totalKm)}" else "Arrive by…", false) { arriveDialog() },
+@@ -392,7 +392,7 @@
          ).pad(0, 8, 0, 0))
+         body.addView(button("Open in Google Maps", false) { openMaps() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
          body.addView(row(
 -            button("Directions: ${if (e.held) "paused" else e.guide.label}", false) { guideDialog() },
 +            button(if (Gmaps.on) "Directions: Google Maps" else "Directions: ${if (e.held) "paused" else e.guide.label} (${Ferro.label})", false) { guideDialog() },
              button("Share my ETA", false) { shareEta() },
          ).pad(0, 8, 0, 0))
          body.addView(button("Info: road, position, altitude, time zone", false) { infoDialog() },
-@@ -902,8 +902,37 @@
+@@ -981,8 +981,37 @@
      }
  
      private fun guideDialog() {
@@ -103,7 +103,7 @@ diff -ruN a/main/java/com/jason/roadtrip/MainActivity.kt b/main/java/com/jason/r
 diff -ruN a/main/java/com/jason/roadtrip/TripEngine.kt b/main/java/com/jason/roadtrip/TripEngine.kt
 --- a/main/java/com/jason/roadtrip/TripEngine.kt
 +++ b/main/java/com/jason/roadtrip/TripEngine.kt
-@@ -193,6 +193,8 @@
+@@ -195,6 +195,8 @@
      fun init(context: Context) {
          if (::app.isInitialized) return
          app = context.applicationContext
@@ -112,7 +112,7 @@ diff -ruN a/main/java/com/jason/roadtrip/TripEngine.kt b/main/java/com/jason/roa
          load()
      }
  
-@@ -511,7 +513,7 @@
+@@ -603,7 +605,7 @@
          val t = trip ?: return
          val start = if (driving) now() else maxOf(t.departEpoch, now())
          val fuel = if (later()) settings.tankL * startPct / 100 else if (fuelL.isNaN()) settings.tankL else fuelL
@@ -121,7 +121,7 @@ diff -ruN a/main/java/com/jason/roadtrip/TripEngine.kt b/main/java/com/jason/roa
              own(t), t.arriveBy, t.skips)
          lastPlan = now()
          if (driving) Versus.begin(this)
-@@ -981,20 +983,22 @@
+@@ -1075,20 +1077,22 @@
              return
          }
          val r = t.route
@@ -147,7 +147,7 @@ diff -ruN a/main/java/com/jason/roadtrip/TripEngine.kt b/main/java/com/jason/roa
                  lastReroute = now()
                  offSince = 0
                  val km = kmNow
-@@ -1038,7 +1042,11 @@
+@@ -1132,7 +1136,11 @@
              }
          }
  
@@ -160,7 +160,7 @@ diff -ruN a/main/java/com/jason/roadtrip/TripEngine.kt b/main/java/com/jason/roa
          // With directions on, see the driver to the door; otherwise the last stretch is theirs.
          val left = r.totalKm - kmNow
          if (s.offKm < 0.5 && (left < .05 || (left < .5 && (!guiding || kmh < 4)))) {
-@@ -1084,12 +1092,20 @@
+@@ -1178,12 +1186,20 @@
          }
      }
  
@@ -222,7 +222,7 @@ diff -ruN a/main/java/com/jason/roadtrip/Updater.java b/main/java/com/jason/road
 diff -ruN a/main/java/com/jason/roadtrip/car/ListScreens.kt b/main/java/com/jason/roadtrip/car/ListScreens.kt
 --- a/main/java/com/jason/roadtrip/car/ListScreens.kt
 +++ b/main/java/com/jason/roadtrip/car/ListScreens.kt
-@@ -153,7 +153,7 @@
+@@ -150,7 +150,7 @@
          val list = ItemList.Builder()
          val s = TripEngine.settings
          val talking = TripEngine.guide == Guide.VOICE && !TripEngine.held
@@ -247,7 +247,7 @@ diff -ruN a/main/java/com/jason/roadtrip/core/Geo.kt b/main/java/com/jason/roadt
 diff -ruN a/main/java/com/jason/roadtrip/render/CarLayout.kt b/main/java/com/jason/roadtrip/render/CarLayout.kt
 --- a/main/java/com/jason/roadtrip/render/CarLayout.kt
 +++ b/main/java/com/jason/roadtrip/render/CarLayout.kt
-@@ -119,7 +119,7 @@
+@@ -124,7 +124,7 @@
      }
  
      private fun maps(c: Canvas, w: Int, h: Int, area: RectF, g: Float, d: Float, e: TripEngine, t: Trip) {
@@ -256,7 +256,7 @@ diff -ruN a/main/java/com/jason/roadtrip/render/CarLayout.kt b/main/java/com/jas
          if (free && e.driving && System.currentTimeMillis() - freeAt > 20_000) free = false
          // As far from the top as from the side. Android Auto's buttons are at the other end of that row.
          // Next to the media card the buttons reach that far, so the turn moves down while they show.
-@@ -178,7 +178,7 @@
+@@ -183,7 +183,7 @@
          }
          if (guiding) ren.turnCard(c, turn, e)
          if (ren.cam.turn != 0f && (q == null || !narrow)) ren.compass(c, area.right - 20 * d, credit - 36 * d)

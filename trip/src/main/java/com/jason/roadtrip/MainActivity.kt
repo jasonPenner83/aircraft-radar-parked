@@ -72,12 +72,15 @@ class MainActivity : Activity() {
     private var before = 0.0
     private var backUsed = false
     private var resume = false
-    private val back by lazy { android.window.OnBackInvokedCallback { leave() } }
+    private val back by lazy { android.window.OnBackInvokedCallback { if (TripEngine.editing) leave() else home() } }
     private var shown = false
     private var lastKey = ""
     /** What the search box is picking. */
     private enum class Pick { TRIP, STOP, START, END }
     private var pick = Pick.TRIP
+    /** What the page under the map shows: the list of trips, where a new one goes, or the open trip. */
+    internal enum class Page { LIST, NEW, TRIP }
+    internal var page = Page.LIST
     private var pickedKind: StopKind? = null
     /** Where the last shared directions began, when that isn't where the phone is. Offered, never assumed. */
     private var otherStart: MapsShare.Point? = null
@@ -161,6 +164,7 @@ class MainActivity : Activity() {
         TripEngine.acquireGps()
         if (TripEngine.driving && !DriveService.running) DriveService.start(this)
         lastKey = ""
+        if (resume || TripEngine.driving) page = Page.TRIP
         if (resume) TripEngine.beginEdit()
         resume = false
         refresh()
@@ -227,6 +231,7 @@ class MainActivity : Activity() {
         }
         val here = TripEngine.here
         clearSearch()
+        page = Page.TRIP
         otherStart = start.takeIf { !TripEngine.driving && it.at != null && here != null && Geo.km(it.at, here) > 25 }
         TripEngine.planTrip(
             Place(MapsShare.shortName(end.name), "From Google Maps", at.lat, at.lon),
@@ -272,11 +277,12 @@ class MainActivity : Activity() {
     }
 
     private fun choose(p: Place) {
-        val what = if (TripEngine.trip == null) Pick.TRIP else pick
+        val what = if (TripEngine.trip == null || (page != Page.TRIP && !TripEngine.editing)) Pick.TRIP else pick
         val kind = pickedKind
         clearSearch()
+        page = Page.TRIP
         when (what) {
-            Pick.TRIP -> TripEngine.planTrip(p)
+            Pick.TRIP -> swapTrip(p.name) { TripEngine.planTrip(p) }
             Pick.STOP -> if (kind != null) TripEngine.addStop(p, kind) else townOr(p) { TripEngine.addStop(p, it) }
             Pick.START -> TripEngine.startFrom(p)
             Pick.END -> TripEngine.reshape(ahead(), p)
@@ -293,7 +299,7 @@ class MainActivity : Activity() {
         if (e.guiding) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // Rebuild the list only when something in it changed, not on every GPS fix.
-        val key = "${e.busy}|${e.error}|${e.driving}|${e.trip?.hashCode()}|${e.trip?.report?.at}|${e.plan?.hashCode()}|${e.wxNow}|${e.fuelPct()?.toInt()}|${e.truckAt}|${e.saved.hashCode()}|${e.editing}|${e.canUndo}|${ways?.hashCode()}|${ways?.now}|${e.startGapKm() > 5}|${e.guide}|${e.held}"
+        val key = "${e.busy}|${e.error}|${e.driving}|${e.trip?.hashCode()}|${e.trip?.report?.at}|${e.plan?.hashCode()}|${e.wxNow}|${e.fuelPct()?.toInt()}|${e.truckAt}|${e.saved.hashCode()}|${e.editing}|${e.canUndo}|${ways?.hashCode()}|${ways?.now}|${e.startGapKm() > 5}|${e.guide}|${e.held}|$page|${e.opening}"
         if (key == lastKey) return
         lastKey = key
         body.removeAllViews()
@@ -303,7 +309,7 @@ class MainActivity : Activity() {
         map.edit = edit
         map.ways = ways?.others() ?: emptyList()
         // More map while working on it.
-        val share = if (edit) 5.5f else 4f
+        val share = if (edit) 5.5f else if (page == Page.LIST) 3f else 4f
         (map.layoutParams as LinearLayout.LayoutParams).let {
             if (it.weight != share) {
                 it.weight = share
@@ -313,22 +319,33 @@ class MainActivity : Activity() {
                 scroll.scrollTo(0, 0)
             }
         }
-        if (android.os.Build.VERSION.SDK_INT >= 33 && edit != backUsed) {
-            backUsed = edit
-            if (edit) onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, back)
+        // Back leads to the list of trips first, then out of the app.
+        val inside = edit || page != Page.LIST
+        if (android.os.Build.VERSION.SDK_INT >= 33 && inside != backUsed) {
+            backUsed = inside
+            if (inside) onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, back)
             else onBackInvokedDispatcher.unregisterOnBackInvokedCallback(back)
         }
         e.error?.let { body.addView(label(it, 15f, Ink.RED).pad(0, 0, 0, 10)) }
         e.busy?.let { body.addView(label("$it…", 15f, Ink.ROUTE).pad(0, 0, 0, 10)) }
         val t = e.trip
         val p = e.plan
-        if (t == null || p == null) {
-            if (e.busy == null) empty()
+        if (!edit && page == Page.LIST) return tripList()
+        if (!edit && page == Page.NEW) return newPage()
+        if (t == null || p == null || (e.opening != null && !e.driving)) {
+            // It failed, so there's no trip to show.
+            if (e.busy == null) {
+                page = Page.LIST
+                tripList()
+            }
             return
         }
         if (edit) return if (ways != null) wayList(t, ways!!) else editor(t)
         val total = t.route.totalKm - e.kmNow
-        body.addView(label(t.dest.name, 24f, Ink.TEXT, true))
+        body.addView(button("All trips", false) { home() }, LinearLayout.LayoutParams(WRAP_CONTENT, dp(44)).apply { bottomMargin = dp(6) })
+        val mine = e.saved.firstOrNull { it.id == t.id }
+        body.addView(label(mine?.title ?: t.dest.name, 24f, Ink.TEXT, true))
+        if (mine != null && mine.name.isNotEmpty()) body.addView(label("To ${t.dest.name}", 15f, Ink.DIM))
         body.addView(label("Arrive ${e.timeAt(e.etaOf(t.route.totalKm, p.arrival), t.route.totalKm)}", 18f, Ink.TEXT).pad(0, 2, 0, 0))
         val nights = p.stops.filter { it.night }
         val road = (p.arrival - p.startEpoch - nights.sumOf { it.minutes * 60L }).toDouble()
@@ -355,24 +372,25 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
         }
         viaText(t.vias)?.let { body.addView(label(it, 14f, Ink.TEXT).pad(0, 0, 0, 12)) }
-        body.addView(button("Edit route", false) { e.beginEdit() }, LinearLayout.LayoutParams(MATCH_PARENT, dp(50)).apply { bottomMargin = dp(8) })
+        val go = button(if (e.paused) "Continue drive" else "Start drive", e.paused) { e.startDrive(); DriveService.start(this) }
+        val arrive = button(if (t.arriveBy > 0) "By ${e.timeAt(t.arriveBy, t.route.totalKm)}" else "Arrive by…", false) { arriveDialog() }
+        if (e.driving || e.paused) {
+            body.addView(row(if (e.driving) button("End drive", true) { e.endDrive() } else go, button("Edit route", false) { e.beginEdit() }))
+            body.addView(row(button("Add a stop", false) { addDialog() }, arrive).pad(0, 8, 0, 0))
+            if (e.driving) body.addView(row(button("Filled up", false) { e.filledUp() }).pad(0, 8, 0, 0))
+        } else {
+            // Before leaving it's all about the plan: when, what for, and which road.
+            body.addView(row(button("Save trip", true) { saveDialog(t) }, go))
+            body.addView(label("Plan it", 16f, Ink.TEXT, true).pad(0, 16, 0, 8))
+            body.addView(row(button("Leave: ${depart()}", false) { departDialog() }, arrive))
+            body.addView(row(button("Add a meal", false) { mealDialog() }, button("Add an overnight", false) { spotDialog(StopKind.NIGHT) }).pad(0, 8, 0, 0))
+            body.addView(row(button("Add another stop", false) { addDialog() }, button("Edit route", false) { e.beginEdit() }).pad(0, 8, 0, 14))
+        }
         body.addView(row(
-            if (e.driving) button("End drive", true) { e.endDrive() }
-            else button("Start drive", true) { e.startDrive(); DriveService.start(this) },
-            button("Open in Google Maps", false) { openMaps() },
-        ))
-        body.addView(row(
-            button(if (e.driving) "Filled up" else "Leave: ${depart()}", false) { if (e.driving) e.filledUp() else departDialog() },
             button("Fuel ${e.fuelPct()?.toInt() ?: 100}%", false) { fuelDialog() },
-        ).pad(0, 8, 0, 0))
-        body.addView(row(
             button(if (e.wxNow) "Weather: right now" else "Weather: as you drive", false) { e.toggleWx() },
-            button("Close trip", false) { e.clearTrip() },
         ).pad(0, 8, 0, 0))
-        body.addView(row(
-            button("Add a stop", false) { addDialog() },
-            button(if (t.arriveBy > 0) "By ${e.timeAt(t.arriveBy, t.route.totalKm)}" else "Arrive by…", false) { arriveDialog() },
-        ).pad(0, 8, 0, 0))
+        body.addView(button("Open in Google Maps", false) { openMaps() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
         body.addView(row(
             button("Directions: ${if (e.held) "paused" else e.guide.label}", false) { guideDialog() },
             button("Share my ETA", false) { shareEta() },
@@ -386,7 +404,7 @@ class MainActivity : Activity() {
             body.addView(note("$spare.$leave", if ((p.spare ?: 0) < 0) Ink.RED else Ink.GREEN))
         }
 
-        if (e.driving) Versus.words(e)?.let { (a, b) -> body.addView(note(if (a == "On plan") "On plan." else "$a, $b.", Ink.DIM)) }
+        if (e.driving) Versus.words(e)?.let { (a, b) -> body.addView(note(if (a == "On plan") "On plan." else if (b.endsWith("the plan")) "$a $b." else "$a, $b.", Ink.DIM)) }
         if (p.waits.isNotEmpty()) body.addView(note("The arrival time counts ${p.waits.sumOf { it.minutes }} min for " +
             (if (p.waits.size == 1) "a fill-up" else "${p.waits.size} fill-ups") + ". You choose the station on the way.", Ink.DIM))
         if (e.gainedSec > 30) body.addView(note("Driving over the limit has gained ${e.hm(e.gainedSec)} so far and burned " +
@@ -438,15 +456,67 @@ class MainActivity : Activity() {
         else null
     }
 
-    private fun empty() {
-        body.addView(label("Plan a trip", 22f, Ink.TEXT, true))
-        body.addView(label("Search for a place above, or press and hold on the map. Then tap Edit route to choose the roads and add stops.", 15f, Ink.DIM).pad(0, 4, 0, 14))
+    /** Back to the list. The open trip stays open. */
+    private fun home() {
+        clearSearch()
+        page = Page.LIST
+        refresh()
+        scroll.scrollTo(0, 0)
+    }
+
+    private fun newPage() {
+        body.addView(label("New trip", 22f, Ink.TEXT, true))
+        body.addView(label("Search for where you're going above, or press and hold on the map. Then add the stops, meals, overnight and when you leave.", 15f, Ink.DIM).pad(0, 4, 0, 14))
+        body.addView(button("Cancel", false) { home() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+    }
+
+    /** Another trip ends the drive that's on, so that takes a second tap. */
+    private fun swapTrip(name: String, f: () -> Unit) {
+        val to = TripEngine.trip?.dest?.name
+        if (!TripEngine.driving || to == null) return f()
+        menu("You're driving to $to", listOf("Go to $name instead" to f, "Keep going to $to" to {}))
+    }
+
+    private fun show(s: Saved, edit: Boolean = false) {
+        gone = null
+        clearSearch()
+        page = Page.TRIP
+        if (s.id == TripEngine.trip?.id) TripEngine.openTrip(s, edit) else swapTrip(s.title) { TripEngine.openTrip(s, edit) }
+        refresh()
+        scroll.scrollTo(0, 0)
+    }
+
+    /** Trips are kept as they're made. This gives one a name and goes back to the list. */
+    private fun saveDialog(t: Trip) {
+        val s = TripEngine.saved.firstOrNull { it.id == t.id } ?: return home()
+        nameTrip(s, "Save this trip") {
+            toast("Saved. It's in the list in the truck too.")
+            home()
+        }
+    }
+
+    private fun mealDialog() = menu("What kind of meal?", listOf(
+        "Find food by name, such as A&W" to { findDialog() },
+        "Fast food in a town" to { spotDialog(StopKind.FAST_FOOD) },
+        "Restaurant in a town" to { spotDialog(StopKind.RESTAURANT) },
+    ))
+
+    private fun tripList() {
+        body.addView(label("Trips", 22f, Ink.TEXT, true).pad(0, 0, 0, 10))
+        body.addView(button("New trip", true) {
+            clearSearch()
+            page = Page.NEW
+            refresh()
+            search.requestFocus()
+            getSystemService(android.view.inputmethod.InputMethodManager::class.java).showSoftInput(search, 0)
+        }, LinearLayout.LayoutParams(MATCH_PARENT, dp(52)).apply { bottomMargin = dp(14) })
         gone?.let { (s, at) ->
             body.addView(button("Undo: put back ${s.title}", false) { gone = null; TripEngine.putBack(s, at) },
                 LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
         }
-        if (TripEngine.saved.isNotEmpty()) body.addView(label("Saved trips", 16f, Ink.TEXT, true).pad(0, 0, 0, 8))
-        for (s in TripEngine.saved) body.addView(savedRow(s))
+        val open = TripEngine.trip?.id
+        for (s in TripEngine.saved.sortedBy { if (it.id == open) 0 else 1 }) body.addView(savedRow(s, s.id == open))
+        if (TripEngine.saved.isEmpty()) body.addView(label("Trips you plan are kept here, and you can pick one in the truck.", 15f, Ink.DIM))
         body.addView(button("Info: road, position, altitude, time zone", false) { infoDialog() },
             LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(12) })
         val b = button("Check for an app update", false) { update() }
@@ -511,7 +581,7 @@ class MainActivity : Activity() {
     /** The trip just deleted and where it was, until something else is opened. */
     private var gone: Pair<Saved, Int>? = null
 
-    private fun savedRow(s: Saved): View = LinearLayout(this).apply {
+    private fun savedRow(s: Saved, open: Boolean): View = LinearLayout(this).apply {
         gravity = Gravity.CENTER_VERTICAL
         background = ripple(box(0xFF16212C.toInt(), 10))
         setPadding(dp(14), dp(8), dp(8), dp(8))
@@ -519,29 +589,38 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             addView(label(s.title, 16f, Ink.TEXT, true))
             if (s.detail.isNotEmpty()) addView(label(s.detail, 13f, Ink.DIM))
+            if (open) addView(label(if (TripEngine.driving) "Driving now" else if (TripEngine.paused) "Paused on the way" else "Open now", 13f, Ink.GREEN))
             Versus.last(s.id)?.let { addView(label(it, 13f, Ink.DIM)) }
             if (s.depart > TripEngine.now()) addView(label("Leaving ${TripEngine.time(s.depart, java.util.TimeZone.getDefault().getOffset(s.depart * 1000) / 1000)}", 13f, Ink.DIM))
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        addView(button("Edit", false) { savedDialog(s) }, LinearLayout.LayoutParams(WRAP_CONTENT, dp(48)).apply { leftMargin = dp(8) })
-        setOnClickListener { gone = null; clearSearch(); TripEngine.openTrip(s) }
+        addView(button("Edit", false) { savedDialog(s, open) }, LinearLayout.LayoutParams(WRAP_CONTENT, dp(48)).apply { leftMargin = dp(8) })
+        setOnClickListener { show(s) }
         layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(6) }
     }
 
-    private fun savedDialog(s: Saved) = menu(s.title, listOf(
-        "Edit the route and stops" to { gone = null; clearSearch(); TripEngine.openTrip(s, edit = true) },
+    private fun savedDialog(s: Saved, open: Boolean) = menu(s.title, listOfNotNull(
+        "Edit the route and stops" to { show(s, true) },
         "Rename" to { renameDialog(s) },
         "Make a copy" to { TripEngine.copyTrip(s) },
+        if (open) (if (TripEngine.driving) "End the drive and close it" else "Close it") to { TripEngine.clearTrip() } else null,
         "Delete" to {
             gone = s to TripEngine.saved.indexOfFirst { it.id == s.id }
             TripEngine.deleteTrip(s.id)
         },
     ))
 
-    private fun renameDialog(s: Saved) {
+    private fun renameDialog(s: Saved) = nameTrip(s, "Name this trip") {}
+
+    private fun nameTrip(s: Saved, title: String, then: () -> Unit) {
         val f = EditText(this).apply { setText(s.title); isSingleLine = true; selectAll() }
         val pad = LinearLayout(this).apply { setPadding(dp(24), dp(8), dp(24), 0); addView(f, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)) }
-        AlertDialog.Builder(this).setTitle("Name this trip").setView(pad).setNegativeButton("Cancel", null)
-            .setPositiveButton("Save") { _, _ -> TripEngine.renameTrip(s.id, f.text.toString()) }.show()
+        AlertDialog.Builder(this).setTitle(title).setView(pad).setNegativeButton("Cancel", null)
+            .setPositiveButton("Save") { _, _ ->
+                // Left as it was, it goes on following the destination.
+                val name = f.text.toString().trim()
+                if (name != s.title) TripEngine.renameTrip(s.id, name)
+                then()
+            }.show()
     }
 
     private fun menu(title: String, opts: List<Pair<String, () -> Unit>>) {
@@ -650,7 +729,7 @@ class MainActivity : Activity() {
                 main.post { if (!isFinishing && !isDestroyed) change { f(at) } }
             }
         }
-        if (e.trip == null) return menu("Here", listOf("Plan a trip to here" to { named { clearSearch(); e.planTrip(it) } }))
+        if (e.trip == null || page != Page.TRIP && !e.editing) return menu("Here", listOf("Plan a trip to here" to { named { choose(it) } }))
         menu("Here", listOfNotNull(
             "Add a stop here" to { named { at -> townOr(at) { k -> change { e.addStop(at, k) } } } },
             "Run the route through here" to { change { e.pull(p, TripMapView.least(zoom), TripMapView.reach(zoom, p.lat), Double.NaN, null) } },

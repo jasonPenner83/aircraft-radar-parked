@@ -111,6 +111,8 @@ object TripEngine {
     private val io = Executors.newSingleThreadExecutor()
     /** New routes on their own thread: one can't wait behind a slow weather or station lookup. */
     private val roads = Executors.newSingleThreadExecutor()
+    /** Files, in order. Look-ups can take minutes, and a trip has to be on disk before that. */
+    private val disk = Executors.newSingleThreadExecutor()
     private var rerouting = false
     /** Weather, stations or limits are still being looked up for this trip. */
     private var filling = false
@@ -214,6 +216,7 @@ object TripEngine {
      */
     fun planTrip(
         dest: Place, depart: Long = 0, start: Place? = null, vias: List<Via> = emptyList(), arriveBy: Long = 0, saveAs: Long = 0, edit: Boolean = false,
+        stored: Trip? = null,
     ) {
         val from = start?.let { LatLon(it.lat, it.lon) } ?: here ?: lastKnown()
         if (from == null) {
@@ -226,37 +229,71 @@ object TripEngine {
         busy = "Finding the route to ${dest.name}"
         rerouting = false
         editing = edit
+        opening = saved.firstOrNull { it.id == saveAs }?.title ?: dest.name
         changed()
         roads.execute {
             try {
                 val route = router(listOf(from) + vias.map { LatLon(it.lat, it.lon) } + LatLon(dest.lat, dest.lon), Double.NaN)
                 val keep = trip?.takeIf { it.dest == dest }?.skips ?: emptyList()
                 sync(id) {
-                    if (!driving) {
-                        gainedSec = 0.0
-                        burnedL = 0.0
-                    }
-                    alerted.clear()
-                    lastFuelAlertKm = NEVER
-                    trip = Trip(dest, if (depart > 0) depart else now(), route, vias = place(route, vias), arriveBy = arriveBy, skips = place(route, keep),
-                        start = start, id = if (saveAs != 0L) saveAs else idFor(dest, start, vias))
-                    kmNow = 0.0
-                    begun = driving
-                    past.clear()
-                    if (fuelL.isNaN()) fuelL = settings.tankL
-                    replan()
-                    filling = true
-                    busy = if (editing) null else "Checking the weather on the way"
-                    save()
+                    put(Trip(dest, if (depart > 0) depart else now(), route, vias = place(route, vias), arriveBy = arriveBy, skips = place(route, keep),
+                        start = start, id = if (saveAs != 0L) saveAs else idFor(dest, start, vias)))
                 }
                 if (!editing) io.execute { fill(id, route) }
             } catch (e: Exception) {
+                if (stored != null) return@execute useStored(id, stored, Geo.km(from, stored.route.pts.first()))
                 post(id) {
                     busy = null
                     editing = false
+                    opening = null
                     error = e.message ?: "Planning failed"
                 }
             }
+        }
+    }
+
+    /** Makes [t] the open trip, from its beginning. */
+    private fun put(t: Trip) {
+        if (!driving) {
+            gainedSec = 0.0
+            burnedL = 0.0
+        }
+        alerted.clear()
+        lastFuelAlertKm = NEVER
+        trip = t
+        kmNow = 0.0
+        begun = driving
+        past.clear()
+        if (fuelL.isNaN()) fuelL = settings.tankL
+        replan()
+        filling = true
+        opening = null
+        busy = if (editing) null else "Checking the weather on the way"
+        save()
+    }
+
+    /** Opens a trip with the road it was saved with. That takes no signal. [far] is how far off its start is. */
+    private fun useStored(id: Int, t: Trip, far: Double) {
+        val note = if (far < 1) emptyList() else listOf("No signal, so this is the road as it was saved. It starts ${Math.round(far)} km from here.")
+        // The stations and limits hardly change, so only the weather and the road reports are looked up again.
+        val whole = t.pois.isNotEmpty() && t.route.limit.any { !it.isNaN() }
+        sync(id) { put(t.copy(gaps = note)) }
+        if (!editing) io.execute { if (whole) freshen(id) else fill(id, t.route) }
+    }
+
+    private fun freshen(id: Int) {
+        if (id != job) return
+        val r = runCatching { loadWx(id) }
+        post(id) { busy = "Checking road conditions" }
+        loadRoads(id)
+        post(id) {
+            val t = trip
+            if (r.isFailure && t != null) trip = t.copy(gaps = t.gaps + if (t.wx.isEmpty()) "Weather didn't load (${r.exceptionOrNull()?.message})."
+                else "The weather didn't load, so this is the forecast from ${time(t.wxAt, t.offsetAt(0.0, t.wxAt))}.")
+            busy = null
+            filling = false
+            replan()
+            save()
         }
     }
 
@@ -277,9 +314,54 @@ object TripEngine {
         saved = listOf(s) + saved.filter { it.id != s.id }.take(99)
     }
 
-    /** Opens a saved trip. Times that have passed are dropped. */
-    fun openTrip(s: Saved, edit: Boolean = false) =
-        planTrip(s.dest, if (s.depart > now()) s.depart else 0, s.start, s.vias, if (s.arriveBy > now()) s.arriveBy else 0, s.id, edit)
+    /** The name of the trip being opened, until it's there. */
+    var opening: String? = null; private set
+
+    /** True while there's something left to drive and the drive isn't going. */
+    fun canStart(): Boolean = trip.let { it != null && !driving && it.route.totalKm - kmNow > 1 }
+
+    /** Set off already, and stopped for now. */
+    val paused get() = trip != null && !driving && begun && kmNow >= 1
+
+    /** The open trip can carry on from here, so there's nothing to open again. */
+    private fun fits(t: Trip): Boolean {
+        val p = here ?: return true
+        if (driving) return true
+        if (kmNow < 1) return t.start != null || Geo.km(p, t.route.pts.first()) < 1
+        return t.route.totalKm - kmNow > 5 && Geo.km(p, t.route.pointAt(kmNow)) < 5
+    }
+
+    /**
+     * Opens a saved trip. Times that have passed are dropped. The road it was saved with is used when the phone is
+     * where that road starts, or when there's no signal to ask for another.
+     */
+    fun openTrip(s: Saved, edit: Boolean = false) {
+        val t = trip
+        if (t != null && t.id == s.id && (driving || !begun || !edit) && fits(t)) {
+            error = null
+            return if (edit) beginEdit() else changed()
+        }
+        val id = ++job
+        error = null
+        rerouting = false
+        busy = "Opening ${s.title}"
+        opening = s.title
+        changed()
+        val depart = if (s.depart > now()) s.depart else 0
+        val by = if (s.arriveBy > now()) s.arriveBy else 0
+        disk.execute {
+            val k = runCatching { TripJson.read(JSONObject(roadFile(s.id).readText())) }.getOrNull()
+                ?.takeIf { k -> k.dest == s.dest && k.start == s.start && k.vias.map { it.copy(km = 0.0) } == s.vias.map { it.copy(km = 0.0) } }
+                ?.copy(departEpoch = if (depart > 0) depart else now(), arriveBy = by, id = s.id)
+            sync(id) { editing = edit }
+            val p = here ?: lastKnown()
+            val near = k != null && (s.start != null || p == null || Geo.km(p, k.route.pts.first()) < 1)
+            if (near) useStored(id, k!!, 0.0) else post(id) { planTrip(s.dest, depart, s.start, s.vias, by, s.id, edit, k) }
+        }
+    }
+
+    /** Where the road of a saved trip is kept. */
+    private fun roadFile(id: Long) = File(File(app.filesDir, "trips").apply { mkdirs() }, "$id.json")
 
     private fun list(l: List<Saved>) {
         saved = l
@@ -288,8 +370,18 @@ object TripEngine {
     }
 
     fun renameTrip(id: Long, name: String) = list(saved.map { if (it.id == id) it.copy(name = name.trim()) else it })
-    fun copyTrip(s: Saved) = list(saved.flatMap { if (it.id == s.id) listOf(it.copy(id = newId(), name = "${it.title} (copy)"), it) else listOf(it) })
-    fun deleteTrip(id: Long) = list(saved.filter { it.id != id })
+    fun copyTrip(s: Saved) {
+        val id = newId()
+        disk.execute { runCatching { roadFile(s.id).copyTo(roadFile(id), true) } }
+        list(saved.flatMap { if (it.id == s.id) listOf(it.copy(id = id, name = "${it.title} (copy)"), it) else listOf(it) })
+    }
+
+    /** Its road stays until the app starts again, in case it's put back. */
+    fun deleteTrip(id: Long) {
+        // Left open, it would be saved again.
+        if (!driving && trip?.id == id) clearTrip()
+        list(saved.filter { it.id != id })
+    }
     fun putBack(s: Saved, at: Int) = list(saved.toMutableList().apply { add(at.coerceIn(0, size), s) })
 
     // ---- working on the route ----
@@ -749,6 +841,7 @@ object TripEngine {
         val unfinished = filling
         rerouting = true
         error = null
+        opening = null
         busy = why
         changed()
         roads.execute {
@@ -892,6 +985,7 @@ object TripEngine {
         trip = null
         plan = null
         busy = null
+        opening = null
         rerouting = false
         filling = false
         editing = false
@@ -1417,12 +1511,17 @@ object TripEngine {
             .apply()
         val t = trip
         val f = file
-        io.execute {
+        // As it was before setting off: later the road starts wherever the truck was.
+        val own = if (t != null && !begun && saved.any { it.id == t.id }) roadFile(t.id) else null
+        disk.execute {
             runCatching {
                 if (t == null) f.delete() else {
-                    val tmp = File(f.path + ".tmp")
-                    tmp.writeText(TripJson.write(t).toString())
-                    tmp.renameTo(f)
+                    val s = TripJson.write(t).toString()
+                    for (to in listOfNotNull(f, own)) {
+                        val tmp = File(to.path + ".tmp")
+                        tmp.writeText(s)
+                        tmp.renameTo(to)
+                    }
                 }
             }
         }
@@ -1451,6 +1550,8 @@ object TripEngine {
             val a = JSONArray(s ?: prefs.getString("recents", "[]"))
             saved = (0 until a.length()).map { i -> a.getJSONObject(i).let { if (s != null) Saved.of(it) else Saved(a.length() - i.toLong(), "", placeOf(it)) } }
         }
+        val known = saved.map { "${it.id}.json" }.toSet()
+        disk.execute { runCatching { File(app.filesDir, "trips").listFiles()?.forEach { if (it.name !in known) it.delete() } } }
         runCatching { Versus.readDrives(prefs.getString("drives", null)) }
         runCatching { if (file.exists()) trip = TripJson.read(JSONObject(file.readText())) }
         trip = trip?.let { t -> if (t.id != 0L) t else t.copy(id = saved.firstOrNull { it.dest == t.dest }?.id ?: newId()) }
@@ -1480,6 +1581,10 @@ object TripEngine {
             }
             begun = l.optBoolean("begun", driving || kmNow >= 1)
         }
+        // A trip that was open when an older version was replaced has no road of its own yet.
+        trip?.takeIf { t -> !begun && saved.any { it.id == t.id } && !roadFile(t.id).exists() }?.let { t ->
+            disk.execute { runCatching { roadFile(t.id).writeText(TripJson.write(t).toString()) } }
+        }
         replan()
     }
 
@@ -1487,6 +1592,7 @@ object TripEngine {
     internal fun setForTest(t: Trip?, s: Settings, fuel: Double, km: Double, drive: Boolean, at: LatLon?, kmh: Double, head: Double = heading, top: Boolean = false) {
         heading = head
         job++
+        opening = null
         rerouting = false
         filling = false
         editing = false

@@ -88,7 +88,7 @@ class MenuScreen(ctx: CarContext) : Screen(ctx) {
 }
 
 /** Everything that doesn't need a button on the map. Six rows is all Android Auto allows on the road. */
-class MoreScreen(ctx: CarContext, private val open: (CarLayout.Side) -> Unit, private val whole: () -> Unit) : Screen(ctx) {
+class MoreScreen(ctx: CarContext, private val open: (CarLayout.Side) -> Unit) : Screen(ctx) {
     override fun onGetTemplate(): Template {
         val list = ItemList.Builder()
         val trip = TripEngine.trip != null
@@ -97,15 +97,12 @@ class MoreScreen(ctx: CarContext, private val open: (CarLayout.Side) -> Unit, pr
             screenManager.popToRoot()
         }
         if (trip) {
+            list.addItem(line("Trips", if (TripEngine.driving) "Saved trips, the whole route, or end this drive" else "Saved trips, and this one in short", R.drawable.ic_route) { show(CarLayout.Side.TRIPS) })
             list.addItem(line("Find food or a place", "By name or kind, anywhere on the road ahead", R.drawable.ic_burger, true) {
                 screenManager.push(HuntScreen(carContext) { show(CarLayout.Side.FIND) })
             })
             list.addItem(line("Add a stop", "Food, fuel or sleep in a town you pick, or a new destination", R.drawable.ic_search, true) { screenManager.push(MenuScreen(carContext)) })
             list.addItem(line("Fuel", "Stations ahead, and whether the tank lasts", R.drawable.ic_fuel) { show(CarLayout.Side.FUEL) })
-            list.addItem(line("Whole route", "The compass button goes back to the truck", R.drawable.ic_route) {
-                whole()
-                screenManager.popToRoot()
-            })
         }
         list.addItem(line("Info", "Road, position, altitude, province and time zone", R.drawable.ic_info) { show(CarLayout.Side.INFO) })
         list.addItem(line("Settings", "Directions, rest reminder, fuel warning and looks", R.drawable.ic_auto, true) { screenManager.push(SettingsScreen(carContext)) })

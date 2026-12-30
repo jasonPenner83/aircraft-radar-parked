@@ -15,7 +15,7 @@ import com.jason.roadtrip.core.LatLon
 class CarLayout(private val ren: TripRenderer) {
     /** The whole route on the plain map, instead of the truck. */
     var overview = false
-    enum class Side { STOPS, WEATHER, INFO, REST, FUEL, FIND }
+    enum class Side { STOPS, WEATHER, INFO, REST, FUEL, FIND, TRIPS, START }
 
     /** The open list. */
     var side: Side? = null
@@ -41,7 +41,9 @@ class CarLayout(private val ren: TripRenderer) {
 
     fun tapped(x: Float, y: Float): Any? = taps.firstOrNull { it.first.contains(x, y) }?.second
     /** Whether a spot is on the open list, so a tap that misses doesn't reach what's under it. */
-    fun covered(x: Float, y: Float) = side != null && list.contains(x, y)
+    fun covered(x: Float, y: Float) = listed && list.contains(x, y)
+    /** A list is showing. Without a trip that's the one to pick a trip from, even with nothing opened. */
+    var listed = false; private set
     private var list = RectF()
     /** The map is still swinging round to the heading, so another frame is wanted. */
     var turning = false; private set
@@ -81,6 +83,7 @@ class CarLayout(private val ren: TripRenderer) {
         bar = null
         pill = null
         taps = emptyList()
+        listed = false
         val g = 8 * d
         val area = RectF(safe.left + g, safe.top + g, minOf(safe.right.toFloat(), w - 18 * d) - g, safe.bottom - g)
         val t = e.trip
@@ -94,8 +97,7 @@ class CarLayout(private val ren: TripRenderer) {
             c.drawColor((Ink.BG and 0xFFFFFF) or 0x99000000.toInt())
             if (side == Side.INFO) show(c, area, Panel.info(e))
             else if (e.busy != null) ren.message(c, area, e.busy!!, "")
-            else if (e.error != null) ren.message(c, area, "Couldn't plan that trip", e.error!!)
-            else ren.message(c, area, "No trip planned", "Search here, or plan it in Road Trip on your phone")
+            else show(c, area, Panel.trips(e))
             return
         }
         maps(c, w, h, area, g, d, e, t)
@@ -109,10 +111,13 @@ class CarLayout(private val ren: TripRenderer) {
         Side.REST -> Panel.rest(e, asked)
         Side.FUEL -> Panel.fuel(e)
         Side.FIND -> Panel.find(e, ren::kindIcon)
+        Side.TRIPS -> Panel.trips(e)
+        Side.START -> Panel.summary(e)
     }
 
     private fun show(c: Canvas, box: RectF, q: Panel) {
         list = box
+        listed = true
         pages = ren.pages(q, box)
         page = page.coerceIn(0, pages - 1)
         taps = ren.panel(c, box, q, page)

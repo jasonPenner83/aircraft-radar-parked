@@ -571,7 +571,8 @@ class CarScreenTest {
         assertEquals(4, strip().actionStrip!!.actions.size)
         for (s in CarLayout.Side.entries) {
             m.open(s)
-            assertEquals(listOf("Close"), strip().actionStrip!!.actions.map { it.title.toString() })
+            // The summary has its own: end the drive, or put it away.
+            assertEquals(if (s == CarLayout.Side.START) listOf("End drive", "null") else listOf("Close"), strip().actionStrip!!.actions.map { it.title.toString() })
             assertEquals(1, strip().mapActionStrip!!.actions.size)
         }
         m.open(null)
@@ -749,7 +750,7 @@ class CarScreenTest {
     @Test fun theTruckMenuChangesTheReminders() {
         val c = TestCarContext.createCarContext(app)
         val was = TripEngine.settings
-        for (s in listOf(com.jason.roadtrip.car.MoreScreen(c, {}, {}), com.jason.roadtrip.car.SettingsScreen(c), com.jason.roadtrip.car.RestSettings(c), com.jason.roadtrip.car.FuelSettings(c)))
+        for (s in listOf(com.jason.roadtrip.car.MoreScreen(c, {}), com.jason.roadtrip.car.SettingsScreen(c), com.jason.roadtrip.car.RestSettings(c), com.jason.roadtrip.car.FuelSettings(c)))
             assertTrue((s.onGetTemplate() as ListTemplate).singleList!!.items.size in 3..6)
         assertEquals(35, com.jason.roadtrip.car.next(30, listOf(20, 25, 30, 35)))
         assertEquals(20, com.jason.roadtrip.car.next(35, listOf(20, 25, 30, 35)))
@@ -820,6 +821,113 @@ class CarScreenTest {
         assertEquals(2, TripEngine.saved.size)
         assertEquals(TripEngine.saved[0], Saved.of(org.json.JSONObject(TripEngine.saved[0].json().toString())))
         TripEngine.clearTrip()
+    }
+
+    @Test fun aSavedTripOpensWithoutASignal() = faked {
+        val home = LatLon(49.895, -97.138)
+        TripEngine.setForTest(null, Settings(), 100.0, 0.0, false, home, Double.NaN)
+        TripEngine.saved.forEach { TripEngine.deleteTrip(it.id) }
+        TripEngine.planTrip(regina, vias = listOf(brandon, moosomin), edit = true)
+        settle { TripEngine.trip != null }
+        val pts = TripEngine.trip!!.route.pts.size
+        val s = TripEngine.saved.single()
+        TripEngine.clearTrip()
+        TripEngine.router = { _, _ -> throw java.io.IOException("No signal") }
+        fun open(s: Saved) {
+            TripEngine.openTrip(s, edit = true)
+            assertEquals(s.title, TripEngine.opening)
+            settle { TripEngine.opening == null }
+        }
+        open(s)
+        assertEquals(s.id, TripEngine.trip!!.id)
+        assertEquals(pts, TripEngine.trip!!.route.pts.size)
+        assertEquals(listOf(StopKind.PASS, StopKind.FUEL), TripEngine.trip!!.vias.map { it.kind })
+        assertNull(TripEngine.error)
+        assertTrue(TripEngine.trip!!.gaps.isEmpty())
+        // Far from its start there's still a road, and a word about it.
+        TripEngine.clearTrip()
+        TripEngine.setForTest(null, Settings(), 100.0, 0.0, false, LatLon(49.97, -98.29), Double.NaN)
+        open(s)
+        assertTrue(TripEngine.trip!!.gaps.single().contains("starts 83 km from here"))
+        // With a signal it's worked out from the phone again.
+        TripEngine.clearTrip()
+        TripEngine.router = { line, _ -> straight(line) }
+        open(s)
+        assertEquals(-98.29, TripEngine.trip!!.route.pts.first().lon, 1e-4)
+        // A deleted trip that was open stays deleted, and comes back whole.
+        TripEngine.deleteTrip(s.id)
+        assertNull(TripEngine.trip)
+        assertTrue(TripEngine.saved.isEmpty())
+        TripEngine.putBack(s, 0)
+        TripEngine.router = { _, _ -> throw java.io.IOException("No signal") }
+        TripEngine.copyTrip(s)
+        open(TripEngine.saved.first { it.id != s.id })
+        assertNotNull(TripEngine.trip)
+        // Nothing kept and no signal: that's an error, not an old trip.
+        TripEngine.clearTrip()
+        open(s.copy(id = 5))
+        assertNull(TripEngine.trip)
+        assertEquals("No signal", TripEngine.error)
+        TripEngine.saved.forEach { TripEngine.deleteTrip(it.id) }
+        TripEngine.clearTrip()
+    }
+
+    @Test fun pickAndStartATripInTheTruck() = faked {
+        val c = TestCarContext.createCarContext(app)
+        val t = Fake.trip(now)
+        val s = Settings(tankL = 87.0, autoBreaks = false, autoFuel = false)
+        val home = t.route.pts.first()
+        fun keep(t: Trip) {
+            TripEngine.setForTest(t, s, 80.0, 0.0, false, home, Double.NaN)
+            TripEngine.updateSettings(s)
+        }
+        TripEngine.setForTest(null, s, 80.0, 0.0, false, home, Double.NaN)
+        TripEngine.saved.forEach { TripEngine.deleteTrip(it.id) }
+        shot("trips-none")
+        keep(Trip(regina, now, t.route, t.pois, t.towns, t.wx, t.wxAt, id = 11))
+        keep(Trip(Place("Brandon", "Manitoba, Canada", 49.84, -99.95), now + 40 * 3600, t.route, t.pois, t.towns, t.wx, t.wxAt, id = 12))
+        keep(ownStops(t).copy(id = 13))
+        TripEngine.renameTrip(13, "Visit in Regina")
+        TripEngine.clearTrip()
+        assertEquals(listOf(13L, 12L, 11L), TripEngine.saved.map { it.id })
+        val ctl = ScreenController(MapScreen(c)).moveToState(Lifecycle.State.STARTED)
+        val m = ctl.screen as MapScreen
+        fun words() = (m.onGetTemplate() as NavigationTemplate).actionStrip!!.actions.mapNotNull { it.title?.toString() }
+        assertEquals(emptyList<String>(), words())
+        shot("trips"); shot("trips-card", safe = wide())
+        // Its road was kept, so this works with the router off.
+        TripEngine.router = { _, _ -> throw java.io.IOException("No signal") }
+        TripEngine.openTrip(TripEngine.saved[0])
+        shot("trip-opening", side = CarLayout.Side.START)
+        assertEquals(listOf("Close"), words().ifEmpty { listOf("Close") })
+        settle { TripEngine.opening == null && TripEngine.trip != null }
+        assertEquals(5, TripEngine.trip!!.pois.size)
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        // The summary comes up by itself.
+        assertEquals(listOf("Start"), words())
+        shot("start", side = CarLayout.Side.START) { overview = true }; shot("start-card", side = CarLayout.Side.START, safe = wide()) { overview = true }
+        com.jason.roadtrip.render.Panel.summary(TripEngine).lines.forEach { println("START ${it.title} | ${it.sub} | ${it.cols}") }
+        m.open(null)
+        assertEquals(listOf("Start"), words()); shot("ready"); shot("ready-card", safe = wide())
+        m.open(CarLayout.Side.TRIPS); shot("trips-open", side = CarLayout.Side.TRIPS)
+        assertEquals(listOf("Close"), words())
+        m.open(CarLayout.Side.START)
+        TripEngine.startDrive()
+        // Setting off puts the summary away.
+        assertEquals(listOf("Stops"), words())
+        m.open(CarLayout.Side.START)
+        assertEquals(listOf("End drive"), words())
+        assertEquals(6, (com.jason.roadtrip.car.MoreScreen(c, {}).onGetTemplate() as ListTemplate).singleList!!.items.size)
+        // Halfway, a pause carries on where it was.
+        TripEngine.setForTest(TripEngine.trip, s, 60.0, 200.0, true, t.route.pointAt(200.0), 0.0)
+        TripEngine.endDrive()
+        m.open(null)
+        assertEquals(listOf("Continue"), words())
+        TripEngine.openTrip(TripEngine.saved.first { it.id == 13L })
+        assertEquals(200.0, TripEngine.kmNow, 0.0)
+        ctl.moveToState(Lifecycle.State.DESTROYED)
+        TripEngine.clearTrip()
+        TripEngine.saved.forEach { TripEngine.deleteTrip(it.id) }
     }
 
     @Test fun theRouteCanBePulledAndPutBack() = faked {
@@ -904,7 +1012,15 @@ class CarScreenTest {
         assertTrue(TripEngine.trip!!.vias[2].lat < 49.7)
         TripEngine.clearTrip()
         TripEngine.renameTrip(TripEngine.saved[0].id, "Client visit")
+        a.page = MainActivity.Page.LIST
         snap("saved")
+        a.page = MainActivity.Page.NEW
+        TripEngine.clearTrip()
+        snap("phone-new")
+        a.page = MainActivity.Page.TRIP
+        val f = Fake.trip(now)
+        TripEngine.setForTest(ownStops(f), Settings(), 100.0, 0.0, false, f.route.pts.first(), Double.NaN)
+        snap("phone-plan")
     }
 
     @Test @Config(sdk = [34], qualifiers = "w412dp-h915dp-420dpi")
@@ -941,6 +1057,7 @@ class CarScreenTest {
             v.draw(Canvas(b))
             File("build/shots/$name.png").apply { parentFile!!.mkdirs() }.outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
         }
+        a.page = MainActivity.Page.TRIP
         TripEngine.setForTest(t, Settings(tankL = 87.0), 87.0, 0.0, false, t.route.pointAt(0.0), Double.NaN)
         snap("phone")
         val v = t.route.pointAt(290.0)
@@ -1088,7 +1205,7 @@ class CarScreenTest {
     @Test fun templatesAreAcceptedByTheLibrary() {
         put(60.0, 118.0)
         val c = TestCarContext.createCarContext(app)
-        for (make in listOf({ MapScreen(c) }, { AheadScreen(c) }, { FindScreen(c) }, { MenuScreen(c) }, { com.jason.roadtrip.car.MoreScreen(c, {}, {}) },
+        for (make in listOf({ MapScreen(c) }, { AheadScreen(c) }, { FindScreen(c) }, { MenuScreen(c) }, { com.jason.roadtrip.car.MoreScreen(c, {}) },
             { SpotScreen(c, StopKind.RESTAURANT) }, { SpotScreen(c, StopKind.NIGHT) })) {
             val s = ScreenController(make()).moveToState(Lifecycle.State.STARTED)
             s.screen.onGetTemplate()

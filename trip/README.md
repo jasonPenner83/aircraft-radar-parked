@@ -63,14 +63,16 @@ It's a Car App Library app in the navigation category, so unlike the parked apps
 
 ## Use
 
-1. On the phone, search for a place or press and hold on the map. Tap **Edit route** to work on it:
+1. The phone opens on the list of trips. Tap **New trip**, then search for a place or press and hold on the map. Set when you
+   leave and add meals, an overnight and other stops, then **Save trip**. Tap **Edit route** to work on the road:
    - **Other routes** shows up to four ways to drive it, or one part of it when there are stops, with the time each takes.
    - Drag the route onto the road you want. Zoomed out it goes to a main road, zoomed in to any road.
    - Move stops up or down, remove them, and change the start or destination. **Undo** goes back a step at a time.
 
    Weather, stations and road reports are looked up when you tap **Done**.
-   Every trip is saved as you go. **Close trip** goes back to the list, where **Edit** renames, copies or deletes one.
-   A saved trip keeps its stops, route, start and times, and looks up the rest fresh when it's opened.
+   Every trip is saved as you go. **All trips** goes back to the list, where **Edit** renames, copies, closes or deletes one.
+   A saved trip keeps its road, stations, speed limits, start and times, so it opens without a signal. The weather and road
+   reports are looked up fresh when there is one. Opened a kilometre or more from where its road starts, it gets a new road from there.
 
    You can also share a place from Google Maps and pick **Plan road trip**.
    Directions work too: share them from Google Maps and their stops and dragged points come along. The
@@ -80,7 +82,8 @@ It's a Car App Library app in the navigation category, so unlike the parked apps
    Tap a stop of yours to change what it's for or remove it. Tap a planned fuel or break stop to skip it, to
    be guided right up to it, or to swap a break for food nearby.
 2. Check **Fuel** and **Leave**, and set the truck's numbers once under **Settings**.
-3. Tap **Start drive**. Prefer Google Maps' directions? Tap **Open in Google Maps** to send it the same stops;
+3. In the truck, pick the trip from the list (**Trips** in the menu when another one is open), look over the summary and tap
+   **Start**. Tapping the open trip in that list also shows the whole route and ends the drive. **Start drive** on the phone does the same. Prefer Google Maps' directions? Tap **Open in Google Maps** to send it the same stops;
    Road Trip's own directions go quiet so two voices don't talk over each other. Tap **Directions** to bring them back.
    **Share my ETA** opens the share sheet with your arrival time.
 4. Tap **Filled up** in the fuel list on the car screen (or on the phone) after filling.
