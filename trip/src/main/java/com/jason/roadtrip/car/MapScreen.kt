@@ -11,19 +11,23 @@ import androidx.car.app.SurfaceCallback
 import androidx.car.app.SurfaceContainer
 import androidx.car.app.model.Action
 import androidx.car.app.model.ActionStrip
-import androidx.car.app.model.Alert
 import androidx.car.app.model.CarIcon
-import androidx.car.app.model.CarText
 import androidx.car.app.model.Template
 import androidx.car.app.navigation.model.NavigationTemplate
 import androidx.core.graphics.drawable.IconCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
+import com.jason.roadtrip.Ahead
 import com.jason.roadtrip.DriveService
+import com.jason.roadtrip.Fuel
 import com.jason.roadtrip.R
 import com.jason.roadtrip.TripEngine
 import com.jason.roadtrip.Whereabouts
+import com.jason.roadtrip.core.Stop
+import com.jason.roadtrip.core.StopKind
+import com.jason.roadtrip.net.Place
 import com.jason.roadtrip.render.CarLayout
+import com.jason.roadtrip.render.Panel
 import com.jason.roadtrip.render.TileStore
 import com.jason.roadtrip.render.TripRenderer
 
@@ -38,6 +42,8 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
     private var box: SurfaceContainer? = null
     private var stable: Rect? = null
     private var visible: Rect? = null
+    /** Where things were last drawn. */
+    private var area = Rect()
     private var queued = false
     private var buttons = ""
     private val changed = {
@@ -46,7 +52,7 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
         if (buttons != buttonKey()) invalidate()
     }
 
-    private fun buttonKey() = "${TripEngine.trip != null} ${TripEngine.driving} ${TripEngine.guide} ${TripEngine.held} ${layout.details} ${layout.side} ${TripEngine.trackUp} ${TripEngine.look} ${TripEngine.barNext}"
+    private fun buttonKey() = "${TripEngine.trip != null} ${TripEngine.driving} ${TripEngine.guide} ${TripEngine.held} ${layout.side} ${TripEngine.trackUp} ${TripEngine.look}"
 
     init {
         lifecycle.addObserver(this)
@@ -73,41 +79,23 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
         val has = TripEngine.trip != null
         buttons = buttonKey()
         val strip = ActionStrip.Builder()
-        val info = layout.side == CarLayout.Side.INFO
-        if (info) strip.addAction(side(CarLayout.Side.INFO, R.drawable.ic_info, null))
-        else if (has) {
-            val ahead = button().setIcon(icon(R.drawable.ic_list)).setOnClickListener { screenManager.push(AheadScreen(carContext)) }
-            if (layout.details) {
-                strip.addAction(ahead.setTitle("Ahead").build())
-                strip.addAction(button().setIcon(icon(R.drawable.ic_fuel)).setOnClickListener {
-                    TripEngine.filledUp()
-                    toast("Tank set to full")
-                }.build())
-                strip.addAction(details(R.drawable.ic_nav))
-            } else {
-                strip.addAction(side(CarLayout.Side.STOPS, R.drawable.ic_flag, if (layout.side == null) "Stops" else null))
-                // With the stops showing, this is where to change them.
-                if (layout.side == CarLayout.Side.STOPS) strip.addAction(ahead.build())
-                if (layout.side == CarLayout.Side.WEATHER) strip.addAction(details(R.drawable.ic_pace))
-                if (TripEngine.driving && layout.side == null) strip.addAction(button().setIcon(icon(R.drawable.ic_cup)).setOnClickListener {
-                    toast(TripEngine.restSoon())
-                }.build())
-                // The stops have their own button here: what the arrival bar counts down to.
-                if (layout.side == CarLayout.Side.STOPS && TripEngine.driving) strip.addAction(button()
-                    .setIcon(icon(if (TripEngine.barNext) R.drawable.ic_pin else R.drawable.ic_bed)).setOnClickListener { swapBar() }.build())
-                else strip.addAction(side(CarLayout.Side.WEATHER, R.drawable.ic_cloud, null))
-            }
+        // An open list has one button: the one that puts it away. The hand stays, or taps and drags don't reach the app.
+        if (layout.side != null) return NavigationTemplate.Builder()
+            .setActionStrip(strip.addAction(button().setTitle("Close").setOnClickListener { open(null) }.build()).build())
+            .setMapActionStrip(ActionStrip.Builder().addAction(Action.PAN).build()).build()
+        if (has) {
+            strip.addAction(side(CarLayout.Side.STOPS, R.drawable.ic_flag, "Stops"))
+            if (TripEngine.driving) strip.addAction(side(CarLayout.Side.REST, R.drawable.ic_cup))
+            strip.addAction(side(CarLayout.Side.WEATHER, R.drawable.ic_cloud))
         } else strip.addAction(button().setIcon(icon(R.drawable.ic_search)).setOnClickListener { screenManager.push(FindScreen(carContext)) }.build())
-        // Four buttons at most, so everything else is behind this one. Before leaving, the weather view can switch between now and on arrival.
-        if (has && layout.details && !info && !TripEngine.driving) strip.addAction(button().setIcon(icon(R.drawable.ic_cloud))
-            .setOnClickListener { toggleWeather(carContext) }.build())
-        else strip.addAction(button().setIcon(icon(R.drawable.ic_menu))
-            .setOnClickListener { screenManager.push(MoreScreen(carContext, ::showInfo, ::wholeRoute)) }.build())
+        // Four buttons at most, so everything else is behind this one.
+        strip.addAction(button().setIcon(icon(R.drawable.ic_menu))
+            .setOnClickListener { screenManager.push(MoreScreen(carContext, ::open, ::wholeRoute)) }.build())
 
         val map = ActionStrip.Builder()
             .addAction(button().setIcon(icon(R.drawable.ic_plus)).setOnClickListener { zoom(1.0) }.build())
             .addAction(button().setIcon(icon(R.drawable.ic_minus)).setOnClickListener { zoom(-1.0) }.build())
-            .addAction(if (layout.details) swapView() else compass())
+            .addAction(compass())
             .addAction(Action.PAN)
         return NavigationTemplate.Builder().setActionStrip(strip.build()).setMapActionStrip(map.build()).build()
     }
@@ -115,22 +103,20 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
     /** Buttons fade out after a few seconds unless they're marked to stay. */
     private fun button() = Action.Builder().apply { if (runCatching { carContext.carAppApiLevel >= 5 }.getOrDefault(false)) setFlags(Action.FLAG_IS_PERSISTENT) }
 
-    /** A button that opens a list beside the turn, or puts it away. Only one button may have a word on it. */
-    private fun side(s: CarLayout.Side, image: Int, title: String?) = button().setIcon(icon(image)).apply {
-        if (layout.side == s) setTitle("Hide") else if (title != null) setTitle(title)
-    }.setOnClickListener {
-        layout.side = if (layout.side == s) null else s
-        redrawSoon()
-        invalidate()
-    }.build()
+    /** A button that opens a list. Only one button may have a word on it. */
+    private fun side(s: CarLayout.Side, image: Int, title: String? = null) = button().setIcon(icon(image))
+        .apply { if (title != null) setTitle(title) }.setOnClickListener { open(s) }.build()
 
-    /** The weather timeline with the pace panel, or back to the map. */
-    private fun details(image: Int) = button().setIcon(icon(image)).setOnClickListener {
-        layout.details = !layout.details
-        layout.free = false
+    /** Opens a list over the map, or closes the open one. */
+    internal fun open(s: CarLayout.Side?) {
+        main.removeCallbacks(giveUp)
+        layout.side = s
         redrawSoon()
         invalidate()
-    }.build()
+    }
+
+    /** Nobody answered whether it's time for a rest. It asks again later. */
+    private val giveUp = Runnable { if (layout.asked) open(null) }
 
     /** Swaps north up and track up. The picture is the one in use. From the whole route it goes back to the truck. */
     private fun compass() = button().setIcon(icon(if (TripEngine.trackUp) R.drawable.ic_nav else R.drawable.ic_north)).setOnClickListener {
@@ -146,46 +132,53 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
         toast(if (TripEngine.barNext) "Showing the next stop" else "Showing the end of the day's drive")
     }
 
-    /** Asks over the map whether it's time for a rest. */
+    /** Asks whether it's time for a rest, with the next places to stop. */
     private fun ask(a: com.jason.roadtrip.Alert) {
-        if (!runCatching { carContext.carAppApiLevel >= 5 }.getOrDefault(false)) return TripEngine.onAlert?.invoke(a) ?: Unit
-        val app = carContext.getCarService(AppManager::class.java)
-        fun answer(s: String, f: () -> Unit) = Action.Builder().setTitle(s).setOnClickListener {
-            app.dismissAlert(a.id)
-            f()
-        }.build()
-        runCatching {
-            app.showAlert(Alert.Builder(a.id, CarText.create(a.title), 30_000).setSubtitle(CarText.create(a.text)).setIcon(icon(a.icon))
-                .addAction(answer("Rest soon") { toast(TripEngine.restSoon()) })
-                .addAction(answer("I'm good") { toast("I'll ask again in half an hour") }).build())
-        }.onFailure { TripEngine.onAlert?.invoke(a) }
+        open(CarLayout.Side.REST)
+        layout.asked = true
+        main.postDelayed(giveUp, 60_000)
+    }
+
+    /** What a tap on the open list does. */
+    private fun chose(what: Any) {
+        val from = layout.side
+        when (what) {
+            Panel.Tap.MORE -> layout.turn(1, true)
+            Panel.Tap.BUTTON -> when (from) {
+                CarLayout.Side.WEATHER -> screenManager.push(AheadScreen(carContext))
+                CarLayout.Side.FUEL -> {
+                    TripEngine.filledUp()
+                    toast("Tank set to full")
+                    open(null)
+                }
+                else -> {
+                    toast("I'll ask again in ${TripEngine.hm(TripEngine.settings.askAgainMin * 60.0)}")
+                    open(null)
+                }
+            }
+            is Stop -> Ahead.all(TripEngine).firstOrNull { it.nav?.lat == what.lat && it.nav.lon == what.lon && (it.stop != null || it.own != null) }
+                ?.let { screenManager.push(if (it.stop != null) StopScreen(carContext, it) else OwnScreen(carContext, it)) }
+            is Place -> {
+                toast(TripEngine.restSoon(what))
+                open(null)
+            }
+            is Fuel.Station -> {
+                TripEngine.addStop(what.place, StopKind.FUEL)
+                toast("Fuel at ${what.place.name}, ${Math.round(what.km - TripEngine.kmNow)} km ahead")
+                open(null)
+            }
+        }
+        redrawSoon()
     }
 
     /** The whole route with every stop on it. */
     private fun wholeRoute() {
         layout.overview = true
-        layout.details = false
         layout.side = null
         layout.free = false
         redrawSoon()
         invalidate()
     }
-
-    /** Position, speed, height, province and time zone. */
-    private fun showInfo() {
-        layout.details = false
-        layout.side = CarLayout.Side.INFO
-        redrawSoon()
-        invalidate()
-    }
-
-    /** In the detailed view: from a moved map back to the route, and after that, closer or wider. */
-    private fun swapView() = button().setIcon(icon(R.drawable.ic_route)).setOnClickListener {
-        if (TripEngine.closeUp()) layout.wide = !layout.wide && !layout.free
-        else if (layout.free) layout.follow = false else layout.follow = !layout.follow
-        layout.free = false
-        redrawSoon()
-    }.build()
 
     private fun toast(s: String) = CarToast.makeText(carContext, s, CarToast.LENGTH_SHORT).show()
 
@@ -217,10 +210,33 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
     }
 
     override fun onClick(x: Float, y: Float) {
-        if (TripEngine.driving && layout.bar?.contains(x, y) == true) swapBar()
+        val what = layout.tapped(x, y)
+        if (what != null) return chose(what)
+        if (layout.covered(x, y)) return
+        if (layout.pill?.contains(x, y) == true) open(CarLayout.Side.FUEL)
+        else if (TripEngine.driving && layout.bar?.contains(x, y) == true) swapBar()
     }
 
+    /** The drag on an open list so far, and when it last moved. */
+    private var dragged = 0f
+    private var draggedAt = 0L
+
     override fun onScroll(dx: Float, dy: Float) {
+        if (layout.side != null) {
+            // A drag turns one page, however long it is. The map stays put meanwhile.
+            val now = android.os.SystemClock.uptimeMillis()
+            if (now - draggedAt > 300) dragged = 0f
+            draggedAt = now
+            val far = (box?.height ?: 400) / 12f
+            val was = dragged
+            dragged += dy
+            if (Math.abs(was) < far && Math.abs(dragged) >= far) {
+                layout.turn(if (dragged > 0) 1 else -1, false)
+                dragged = Float.MAX_VALUE
+                redrawSoon()
+            }
+            return
+        }
         layout.free = true
         val k = ren.cam.size(ren.tileSize())
         val a = Math.toRadians(-ren.cam.turn.toDouble())
@@ -249,10 +265,14 @@ class MapScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback, DefaultLifecycl
         val c = runCatching { s.lockHardwareCanvas() }.getOrNull() ?: return
         try {
             if (layout.side == CarLayout.Side.INFO) Whereabouts.look(TripEngine)
+            if (layout.side == CarLayout.Side.FUEL) Fuel.look(TripEngine)
             layout.theme = TripEngine.theme
             layout.light = TripEngine.look == TripEngine.Look.LIGHT || (TripEngine.look == TripEngine.Look.AUTO && !carContext.isDarkMode)
             layout.buttonsUp = (visible?.top ?: 0) > b.height * .08
-            layout.draw(c, b.width, b.height, safeArea(b.width, b.height, stable, visible), TripEngine)
+            // With a list open there are fewer buttons, which may free up room. The rest of the screen stays put all the same.
+            val room = safeArea(b.width, b.height, stable, visible)
+            if (layout.side == null || !room.contains(area)) area = room
+            layout.draw(c, b.width, b.height, area, TripEngine)
         } finally {
             runCatching { s.unlockCanvasAndPost(c) }
         }

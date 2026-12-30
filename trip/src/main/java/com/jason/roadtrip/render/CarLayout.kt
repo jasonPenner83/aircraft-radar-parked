@@ -9,18 +9,40 @@ import com.jason.roadtrip.core.LatLon
 
 /**
  * Arranges the car screen. Normally that's a full map the way Google Maps has it: the turn at the top left,
- * the arrival and the speed at the bottom. [side] puts a list beside the turn,
- * and [details] swaps in the weather timeline and the pace panel.
+ * the arrival and the speed at the bottom. [side] opens a list over the map,
+ * and nothing under it moves.
  */
 class CarLayout(private val ren: TripRenderer) {
-    /** Weather along the way and what the speed is worth, instead of the plain map. */
-    var details = false
     /** The whole route on the plain map, instead of the truck. */
     var overview = false
-    enum class Side { STOPS, WEATHER, INFO }
+    enum class Side { STOPS, WEATHER, INFO, REST, FUEL }
 
-    /** A list beside the turn: arrival times or weather at the stops, or where the truck is. */
+    /** The open list. */
     var side: Side? = null
+        set(v) {
+            field = v
+            page = 0
+            asked = false
+        }
+    /** Which part of a long list shows. */
+    var page = 0
+    private var pages = 1
+
+    /** Turns to the next or the previous part of the list. */
+    fun turn(by: Int, around: Boolean) {
+        page = if (around) Math.floorMod(page + by, pages) else (page + by).coerceIn(0, pages - 1)
+    }
+    /** The app asked whether it's time for a rest, rather than the driver. */
+    var asked = false
+    /** What a tap on each part of the open list means. */
+    private var taps: List<Pair<RectF, Any>> = emptyList()
+    /** Where the fuel warning was last drawn. */
+    var pill: RectF? = null; private set
+
+    fun tapped(x: Float, y: Float): Any? = taps.firstOrNull { it.first.contains(x, y) }?.second
+    /** Whether a spot is on the open list, so a tap that misses doesn't reach what's under it. */
+    fun covered(x: Float, y: Float) = side != null && list.contains(x, y)
+    private var list = RectF()
     /** The map is still swinging round to the heading, so another frame is wanted. */
     var turning = false; private set
     /** Android Auto's buttons are showing over the top of the map. */
@@ -30,10 +52,6 @@ class CarLayout(private val ren: TripRenderer) {
     var theme = Theme.STANDARD
     /** Where the arrival bar was last drawn, for taps on it. */
     var bar: RectF? = null; private set
-    /** Follow the truck closely, or show everything still ahead. */
-    var follow = false
-    /** Show the whole route even though a turn is close. */
-    var wide = false
     /** Set once the driver pans or zooms; cleared by the overview button. */
     var free = false
         set(v) {
@@ -59,8 +77,10 @@ class CarLayout(private val ren: TripRenderer) {
         val d = (h / 415f).coerceIn(.8f, 3f)
         ren.dp = d
         turning = false
-        if (details || e.trip == null) ren.cam.turn = 0f
+        if (e.trip == null) ren.cam.turn = 0f
         bar = null
+        pill = null
+        taps = emptyList()
         val g = 8 * d
         val area = RectF(safe.left + g, safe.top + g, minOf(safe.right.toFloat(), w - 18 * d) - g, safe.bottom - g)
         val t = e.trip
@@ -72,50 +92,29 @@ class CarLayout(private val ren: TripRenderer) {
             }
             ren.map(c, w, h, area)
             c.drawColor((Ink.BG and 0xFFFFFF) or 0x99000000.toInt())
-            if (side == Side.INFO) ren.info(c, area, e)
+            if (side == Side.INFO) show(c, area, Panel.info(e))
             else if (e.busy != null) ren.message(c, area, e.busy!!, "")
             else if (e.error != null) ren.message(c, area, "Couldn't plan that trip", e.error!!)
             else ren.message(c, area, "No trip planned", "Search here, or plan it in Road Trip on your phone")
             return
         }
-        if (!details) return maps(c, w, h, area, g, d, e, t)
-        val guiding = e.guiding
-        val close = e.closeUp()
-        if (!close) wide = false
-        // While giving directions, a moved map finds its own way back.
-        if (free && guiding && System.currentTimeMillis() - freeAt > 20_000) free = false
+        maps(c, w, h, area, g, d, e, t)
+    }
 
-        // Near a turn the timeline makes room for the map and a bigger turn.
-        val slim = area.width() - 184 * d < 460 * d
-        val turnH = if (!guiding) 0f else if (slim) 112 * d else if (close) 74 * d else 56 * d
-        val bottom = if (close) area.bottom + g else area.bottom - 86 * d
-        val timeline = RectF(area.left, area.bottom - 86 * d, area.right, area.bottom)
-        val pace = RectF(area.left, area.top, area.left + 176 * d, bottom - g)
-        val left = pace.right + g
-        val turn = RectF(left, area.top, area.right, area.top + turnH)
-        val top = if (guiding) turn.bottom + g else area.top
-        val arrival = if (close) RectF(left, area.bottom - 34 * d, area.right, area.bottom)
-            else RectF(left, top, area.right, top + (if (guiding) 34 else 40) * d)
-        val map = if (close) RectF(left, top, area.right, arrival.top - g) else RectF(left, arrival.bottom + g, area.right, timeline.top - g)
+    private fun content(e: TripEngine) = when (side) {
+        null -> null
+        Side.STOPS -> Panel.stops(e, ren::iconFor)
+        Side.WEATHER -> Panel.weather(e)
+        Side.INFO -> Panel.info(e)
+        Side.REST -> Panel.rest(e, asked)
+        Side.FUEL -> Panel.fuel(e)
+    }
 
-        if (!free) {
-            val inner = RectF(map).apply { inset(26 * d, 22 * d) }
-            if (close && !wide) ren.cam.fit(TripRenderer.closeUp(e), inner, w, h, ren.tileSize(), 16.0)
-            else if (follow && e.here != null) {
-                val ahead = (0..8).map { t.route.pointAt((e.kmNow + it * 5).coerceAtMost(t.route.totalKm)) }
-                ren.cam.fit(ahead + e.here!!, inner, w, h, ren.tileSize(), 13.0)
-            } else {
-                ren.cam.fit(rest(e, t), inner, w, h, ren.tileSize())
-            }
-        }
-        ren.map(c, w, h, map)
-        ren.route(c, w, h, e)
-        ren.arrival(c, arrival, e)
-        ren.pace(c, pace, e)
-        if (!close) ren.timeline(c, timeline, e)
-        if (guiding) ren.turn(c, turn, e)
-        val note = e.busy ?: if (e.wxNow) "Weather right now" else null
-        if (note != null) ren.pill(c, map.left, map.top, note)
+    private fun show(c: Canvas, box: RectF, q: Panel) {
+        list = box
+        pages = ren.pages(q, box)
+        page = page.coerceIn(0, pages - 1)
+        taps = ren.panel(c, box, q, page)
     }
 
     private fun maps(c: Canvas, w: Int, h: Int, area: RectF, g: Float, d: Float, e: TripEngine, t: Trip) {
@@ -128,18 +127,12 @@ class CarLayout(private val ren: TripRenderer) {
         val turn = RectF(area.left, top, minOf(area.left + 326 * d, area.right), top + 100 * d)
         // The speed keeps its place, and the arrival takes what's left.
         val room = (area.width() - if (e.driving) 136 * d + g else 0f) / d
-        val two = (e.barTimes() != null || e.findingPace()) && room >= 330
+        val two = e.driving && room >= 330
         val card = RectF(area.left, area.bottom - 74 * d, area.left + (if (two) minOf(398f, room) else minOf(236f, room)) * d, area.bottom)
-        // Where nothing covers the map.
+        // Where nothing covers the map. An open list is left out of it on purpose, so the truck stays where it was.
         val under = if (guiding) turn.bottom + 38 * d else area.top
-        val list = if (narrow) RectF(maxOf(area.left, area.right - 420 * d), under, area.right, area.bottom)
-            else RectF(maxOf(turn.right + g, area.right - 420 * d), area.top, area.right, card.top - g)
-        // In a narrow view a list takes the lower part to itself.
-        val alone = narrow && side != null
         val warned = com.jason.roadtrip.Ahead.entering(e)
-        val open = if (alone) RectF(if (guiding) turn.right else area.left, top, area.right, list.top)
-            else if (narrow && guiding && (overview || !e.driving || !e.trackUp)) RectF(area.left, under, area.right, card.top)
-            else if (side != null) RectF(area.left, if (guiding) turn.bottom + 32 * d else area.top, list.left, card.top - (if (warned != null) 58 * d else 0f))
+        val open = if (narrow && guiding && (overview || !e.driving || !e.trackUp)) RectF(area.left, under, area.right, card.top)
             else RectF(if (guiding) turn.right else area.left, area.top, area.right, card.top)
         val here = e.here
         if (!free) {
@@ -150,30 +143,43 @@ class CarLayout(private val ren: TripRenderer) {
             }
         }
         // The two clocks go beside the speed if there's room. Otherwise over the arrival on the left, where the truck never is.
-        val clocks = if (alone) null else e.clocks()
+        val clocks = e.clocks()
         val beside = area.right - card.right - (if (e.driving) 136 * d + 2 * g else g) >= TripRenderer.CLOCKS * d
-        val credit = if (alone) list.top else if (narrow || (clocks != null && beside)) card.top else area.bottom
-        // An open list reaches down to the clocks, so the credit and the compass go beside it.
-        val creditX = if (side != null && !narrow && clocks != null && beside) list.left - g else area.right
-        ren.map(c, w, h, RectF(open.left, open.top, creditX, credit))
+        val box = if (narrow) RectF(maxOf(area.left, area.right - 420 * d), if (guiding) turn.bottom + g else top, area.right, card.top - g)
+            else RectF(maxOf(turn.right + g, area.right - 420 * d), area.top, area.right, card.top - g)
+        val q = content(e)
+        // Beside the media card a short list keeps to the bottom, clear of the turn and the truck.
+        if (q != null && narrow) box.top = maxOf(box.top, box.bottom - ren.high(q, box))
+        // The map's source has to stay readable, so it goes over a list that's in its place.
+        val credit = if (q != null && narrow) box.top else if (narrow || (clocks != null && beside)) card.top else area.bottom
+        ren.map(c, w, h, RectF(open.left, open.top, area.right, credit))
         ren.thick = if (e.driving && !overview) 1.6f else 1.1f
         ren.route(c, w, h, e)
         ren.thick = 1f
-        if (!alone) ren.eta(c, card, e)
-        bar = if (alone) null else card
-        if (e.driving && !alone) ren.speed(c, card.right + g, area.bottom, e)
+        ren.eta(c, card, e)
+        bar = card
+        if (e.driving) ren.speed(c, card.right + g, area.bottom, e)
+        // What stands on the arrival card, from the bottom up. An open list that reaches over it hides it.
+        var foot = card.top - g
+        val clear = side == null || !narrow
+        if (warned != null && clear) {
+            ren.warning(c, area.left, foot, 326 * d, warned, e)
+            foot -= 58 * d
+        }
+        val low = com.jason.roadtrip.Fuel.warning(e)
+        if (low != null && clear) {
+            pill = ren.fuelPill(c, area.left, foot, 326 * d, low)
+            foot -= TripRenderer.PILL * d + g
+        }
         if (clocks != null) {
             if (beside) ren.clocks(c, area.right, card.bottom, clocks)
-            else ren.clocks(c, area.left + TripRenderer.CLOCKS * d, card.top - g - (if (warned != null) 58 * d else 0f), clocks)
+            else if (clear && foot - 74 * d >= under) ren.clocks(c, area.left + TripRenderer.CLOCKS * d, foot, clocks)
         }
         if (guiding) ren.turnCard(c, turn, e)
-        if (side == Side.STOPS) ren.stopList(c, list, e)
-        if (side == Side.WEATHER) ren.weatherList(c, list, e)
-        if (side == Side.INFO) ren.info(c, list, e)
-        if (!alone) warned?.let { ren.warning(c, area.left, card.top - g, 326 * d, it, e) }
-        if (ren.cam.turn != 0f) ren.compass(c, creditX - 20 * d, credit - 36 * d)
+        if (ren.cam.turn != 0f && (q == null || !narrow)) ren.compass(c, area.right - 20 * d, credit - 36 * d)
         val note = e.busy ?: if (e.wxNow) "Weather right now" else null
-        if (note != null) ren.pill(c, open.left + g, if (side != null) open.top + g else area.top, note)
+        if (note != null) ren.pill(c, open.left + g, area.top, note)
+        if (q != null) show(c, box, q)
     }
 
     /** Keeps the truck in view with most of the room ahead of it, closer in as a turn comes up or in town. */

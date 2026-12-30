@@ -55,9 +55,9 @@ class CarScreenTest {
         TripEngine.setForTest(t, Settings(tankL = 87.0), fuel, km, true, t.route.pointAt(km), kmh)
     }
 
-    private fun shot(name: String, w: Int = 800, h: Int = 415, details: Boolean = true, side: CarLayout.Side? = null, safe: android.graphics.Rect = MapScreen.safeArea(w, h, null, null), set: CarLayout.() -> Unit = {}) {
+    private fun shot(name: String, w: Int = 800, h: Int = 415, side: CarLayout.Side? = null, safe: android.graphics.Rect = MapScreen.safeArea(w, h, null, null), set: CarLayout.() -> Unit = {}) {
         val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        CarLayout(TripRenderer(TileStore(app) {})).also { it.details = details; it.side = side; it.set() }.draw(Canvas(b), w, h, safe, TripEngine)
+        CarLayout(TripRenderer(TileStore(app) {})).also { it.side = side; it.set() }.draw(Canvas(b), w, h, safe, TripEngine)
         val f = File("build/shots/$name.png")
         f.parentFile!!.mkdirs()
         f.outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
@@ -70,9 +70,6 @@ class CarScreenTest {
         // The gap is what the pace panel says is saved, less any extra fuel stop.
         assertEquals(TripEngine.pace!!.netMinutes, (fast.limit - fast.mine) / 60.0, .1)
         assertTrue(fast.limit > TripEngine.now() + TripEngine.plan!!.stops.sumOf { it.minutes * 60L })
-        val l = TripRenderer.paceLines(TripEngine.pace, TripEngine, TripEngine.plan!!).map { it.first }
-        println("PACE $l")
-        assertTrue(l[1].startsWith("Arrive "))
         // Slow for the weather: no advice, but the later arrival still shows.
         put(60.0, 85.0); shot("slow")
         assertNull(TripEngine.pace)
@@ -89,7 +86,7 @@ class CarScreenTest {
         TripEngine.wallClock = { night }
         val t = ownStops(Fake.trip(now)).let { it.copy(vias = it.vias + it.route.pointAt(420.0).let { p -> Via("Motel", p.lat, p.lon, true, 420.0, StopKind.NIGHT) }) }
         fun go(km: Double, kmh: Double) = TripEngine.setForTest(t, Settings(tankL = 87.0), 70.0, km, true, t.route.pointAt(km), kmh)
-        go(60.0, 118.0); shot("stops", details = false, side = CarLayout.Side.STOPS); shot("stops-wide", 1280, 720, false, CarLayout.Side.STOPS)
+        go(60.0, 118.0); shot("stops", side = CarLayout.Side.STOPS); shot("stops-wide", 1280, 720, CarLayout.Side.STOPS)
         val l = TripEngine.stopTimes()
         assertEquals(TripEngine.plan!!.stops.count { it.km > 60 } + 1, l.size)
         assertNull(l.last().stop)
@@ -103,17 +100,17 @@ class CarScreenTest {
         val morning = l[bed].stop!!.let { it.eta + it.minutes * 60L }
         assertEquals(com.jason.roadtrip.core.Pace.seconds(t.route, l[bed].km, l[bed + 1].km, 0.0), (l[bed + 1].limit - morning).toDouble(), 2.0)
         // In town there's only the plan.
-        go(1.0, 45.0); shot("stops-town", details = false, side = CarLayout.Side.STOPS)
+        go(1.0, 45.0); shot("stops-town", side = CarLayout.Side.STOPS)
         assertTrue(TripEngine.stopTimes().all { it.mine == null })
         assertEquals(TripEngine.plan!!.arrival, TripEngine.stopTimes().last().limit)
-        put(60.0, 118.0, 87.0); shot("stops-few", details = false, side = CarLayout.Side.STOPS)
+        put(60.0, 118.0, 87.0); shot("stops-few", side = CarLayout.Side.STOPS)
         TripEngine.wallClock = { System.currentTimeMillis() / 1000 }
     }
 
     @Test fun weatherAtStopsAndWarnings() {
         val t = ownStops(Fake.trip(now))
         fun go(km: Double) = TripEngine.setForTest(t, Settings(tankL = 87.0), 70.0, km, true, t.route.pointAt(km), 108.0)
-        go(60.0); shot("wx", details = false, side = CarLayout.Side.WEATHER); shot("wx-wide", 1280, 720, false, CarLayout.Side.WEATHER)
+        go(60.0); shot("wx", side = CarLayout.Side.WEATHER); shot("wx-wide", 1280, 720, CarLayout.Side.WEATHER)
         val w = Ahead.warnings(TripEngine)
         println("WARN " + w.map { "${it.wx.label} ${it.from.toInt()}-${it.to.toInt()}" })
         assertEquals(2, w.size)
@@ -122,8 +119,8 @@ class CarScreenTest {
         assertTrue(l.zipWithNext().all { (a, b) -> a.km <= b.km })
         // Quiet until it's close, then shown until the truck is well into it.
         assertNull(Ahead.entering(TripEngine))
-        go(w[0].from - 20); assertEquals(w[0].from, Ahead.entering(TripEngine)!!.from, .1); shot("wx-near", details = false)
-        go(w[0].from + 5); assertEquals(w[0].from, Ahead.entering(TripEngine)!!.from, .1); shot("wx-in", details = false, side = CarLayout.Side.WEATHER)
+        go(w[0].from - 20); assertEquals(w[0].from, Ahead.entering(TripEngine)!!.from, .1); shot("wx-near")
+        go(w[0].from + 5); assertEquals(w[0].from, Ahead.entering(TripEngine)!!.from, .1); shot("wx-in", side = CarLayout.Side.WEATHER)
         go(w[0].from + 12); assertNull(Ahead.entering(TripEngine))
     }
 
@@ -159,12 +156,12 @@ class CarScreenTest {
             // The phone draws with the same colours and stays dark.
             assertTrue(!com.jason.roadtrip.render.Ink.light)
         }
-        shot("light", details = false) { light = true }
-        shot("light-weather", details = false, side = CarLayout.Side.WEATHER) { light = true }
-        shot("light-stops", details = false, side = CarLayout.Side.STOPS) { light = true }
-        shot("light-details") { light = true }
+        shot("light") { light = true }
+        shot("light-weather", side = CarLayout.Side.WEATHER) { light = true }
+        shot("light-stops", side = CarLayout.Side.STOPS) { light = true }
+        
         put(60.0, 118.0)
-        shot("light-route", details = false) { light = true; overview = true }
+        shot("light-route") { light = true; overview = true }
         TripEngine.setForTest(null, Settings(tankL = 87.0), 87.0, 0.0, false, LatLon(49.9, -97.1), Double.NaN)
         shot("light-empty") { light = true }
     }
@@ -183,10 +180,10 @@ class CarScreenTest {
                     assertTrue("${t.label} ${x.toString(16)} on ${y.toString(16)}: ${contrast(x, y)}", contrast(x, y) >= 3.5)
             }
             put(290.0, 118.0)
-            shot("theme-${t.name}", details = false, side = CarLayout.Side.WEATHER) { theme = t }
+            shot("theme-${t.name}", side = CarLayout.Side.WEATHER) { theme = t }
             put(60.0, 118.0)
-            shot("theme-${t.name}-card", details = false, safe = android.graphics.Rect(0, 70, 545, 415)) { theme = t }
-            shot("theme-${t.name}-details") { theme = t }
+            shot("theme-${t.name}-card", safe = android.graphics.Rect(0, 70, 545, 415)) { theme = t }
+            
             assertEquals(com.jason.roadtrip.render.Theme.STANDARD, com.jason.roadtrip.render.Ink.theme)
         }
         assertEquals(6, (com.jason.roadtrip.car.ThemeScreen(TestCarContext.createCarContext(app)).onGetTemplate() as ListTemplate).singleList!!.items.size)
@@ -217,8 +214,8 @@ class CarScreenTest {
         assertFalse(TripEngine.timeAt(base, 100.0).endsWith("MB"))
         assertTrue(TripEngine.timeAt(base, end).endsWith(" SK"))
         assertEquals(-6 * 3600, t.offsetAt(end, base))
-        shot("zone-mb", details = false); shot("zone-mb-stops", details = false, side = CarLayout.Side.STOPS); shot("zone-mb-weather", details = false, side = CarLayout.Side.WEATHER)
-        shot("zone-mb-details")
+        shot("zone-mb"); shot("zone-mb-stops", side = CarLayout.Side.STOPS); shot("zone-mb-weather", side = CarLayout.Side.WEATHER)
+        
         val km = end - 60
         TripEngine.setForTest(t, Settings(tankL = 87.0), 87.0, km, true, t.route.pointAt(km), 100.0)
         val k = TripEngine.clocks()!!
@@ -228,8 +225,8 @@ class CarScreenTest {
         assertTrue(TripEngine.timeAt(base, 60.0).endsWith(" MB"))
         assertEquals(k.home, Whereabouts.lines(TripEngine).first { it.name == "Home time" }.value)
         assertEquals("Saskatchewan time, UTC−6", Whereabouts.lines(TripEngine).first { it.name == "Time zone" }.value)
-        shot("zone-sk", details = false); shot("zone-sk-stops", details = false, side = CarLayout.Side.STOPS); shot("zone-sk-info", details = false, side = CarLayout.Side.INFO)
-        shot("zone-sk-card", details = false, safe = android.graphics.Rect(0, 70, 545, 415)); shot("zone-sk-wide", 1280, 720, false)
+        shot("zone-sk"); shot("zone-sk-stops", side = CarLayout.Side.STOPS); shot("zone-sk-info", side = CarLayout.Side.INFO)
+        shot("zone-sk-card", safe = android.graphics.Rect(0, 70, 545, 415)); shot("zone-sk-wide", 1280, 720)
         TripEngine.setHome("America/Regina"); assertNull(TripEngine.clocks()); TripEngine.setHome("America/Winnipeg")
         TripEngine.wallClock = { System.currentTimeMillis() / 1000 }
     }
@@ -254,7 +251,7 @@ class CarScreenTest {
         }
         go(80.0, 8); assertNull(TripEngine.barTimes())
         assertTrue(TripEngine.findingPace())
-        shot("one-eta-finding", details = false)
+        shot("one-eta-finding")
         // Limits missing for a moment don't start it over.
         val known = r.limit.copyOf()
         r.limit.fill(Double.NaN); go(80.0, 3); known.copyInto(r.limit)
@@ -272,12 +269,12 @@ class CarScreenTest {
         assertEquals(after.mine, TripEngine.etaOf(r.totalKm, 0))
         // The turn card agrees with the bar about the same place.
         assertEquals(after.mine.toDouble(), TripEngine.now() + TripEngine.untilTurn(r.totalKm), 5.0)
-        shot("one-eta", details = false)
+        shot("one-eta")
         // Fog: a slower pace that's kept up does count.
         go(85.0, 600)
         assertTrue("${TripEngine.kept}", TripEngine.kept < -18)
         assertTrue(TripEngine.barTimes()!!.let { it.mine > it.limit })
-        shot("one-eta-slow", details = false)
+        shot("one-eta-slow")
         TripEngine.wallClock = { System.currentTimeMillis() / 1000 }
         TripEngine.endDrive()
     }
@@ -340,7 +337,7 @@ class CarScreenTest {
         fun lines() = Whereabouts.lines(TripEngine).associate { it.name to it.value }
         Whereabouts.setForTest(null, Double.NaN, Double.NaN)
         assertEquals("Manitoba", lines()["Province"])
-        shot("info-bare", details = false, side = CarLayout.Side.INFO)
+        shot("info-bare", side = CarLayout.Side.INFO)
         Whereabouts.setForTest(com.jason.roadtrip.net.Region(TripEngine.here!!, "Saskatchewan", "Canada", sask, 570.0), 577.4, 4.0, "Trans-Canada Highway · SK 1", 60.0)
         val l = lines()
         println("INFO $l")
@@ -363,15 +360,15 @@ class CarScreenTest {
         assertEquals("577 m (1,894 ft)", l["Altitude"])
         assertTrue(l["Time zone"], l.getValue("Time zone").startsWith("Manitoba time"))
         assertTrue(l.getValue("Position").contains("° N, ") && l.getValue("Position").endsWith("W  ±4 m"))
-        shot("info", details = false, side = CarLayout.Side.INFO)
-        shot("info-card", details = false, side = CarLayout.Side.INFO, safe = android.graphics.Rect(0, 70, 545, 415))
+        shot("info", side = CarLayout.Side.INFO)
+        shot("info-card", side = CarLayout.Side.INFO, safe = android.graphics.Rect(0, 70, 545, 415))
         // Without a height from GPS there's still the height of the ground.
         Whereabouts.setForTest(com.jason.roadtrip.net.Region(TripEngine.here!!, "Montana", "United States", java.time.ZoneId.of("America/Denver"), 970.0), Double.NaN, 4.0)
         assertEquals("970 m (3,182 ft)", lines()["Ground height"])
         TripEngine.setForTest(null, Settings(), 87.0, 0.0, false, LatLon(48.5, -106.5), 0.0)
         assertTrue(lines().getValue("State").startsWith("Montana, "))
         assertTrue(lines().getValue("Time zone").startsWith("Mountain time"))
-        shot("info-empty", details = false, side = CarLayout.Side.INFO)
+        shot("info-empty", side = CarLayout.Side.INFO)
         val (zone, high) = com.jason.roadtrip.net.Region.sky("""{"elevation":577.0,"timezone":"America/Regina","current":{}}""")
         assertEquals(sask, zone); assertEquals(577.0, high, .1)
         assertEquals("Manitoba" to "Canada", com.jason.roadtrip.net.Region.place("""{"features":[{"properties":{"state":"Manitoba","country":"Canada"}}]}"""))
@@ -425,7 +422,7 @@ class CarScreenTest {
         val next = TripEngine.barTimes()!!
         assertEquals(TripEngine.plan!!.stops.first { it.km > 60 }.km, next.km, .01)
         assertTrue(next.mine < day.mine)
-        shot("bar-next", details = false)
+        shot("bar-next")
         TripEngine.swapBar()
         assertEquals(day.km, TripEngine.barTimes()!!.km, .01)
     }
@@ -439,30 +436,30 @@ class CarScreenTest {
         assertEquals(area(70, 545), MapScreen.safeArea(800, 415, area(70, 728), area(0, 545)))
         assertEquals(area(70, 728), MapScreen.safeArea(800, 415, area(70, 728), area(0, 800)))
         put(60.0, 118.0)
-        shot("card", details = false, safe = safe)
-        shot("card-buttons", details = false, safe = safe) { buttonsUp = true }
-        shot("card-stops", details = false, side = CarLayout.Side.STOPS, safe = safe)
-        shot("card-weather", details = false, side = CarLayout.Side.WEATHER, safe = safe) { buttonsUp = true }
-        shot("card-route", details = false, safe = safe) { overview = true }
-        shot("card-details", safe = safe)
+        shot("card", safe = safe)
+        shot("card-buttons", safe = safe) { buttonsUp = true }
+        shot("card-stops", side = CarLayout.Side.STOPS, safe = safe)
+        shot("card-weather", side = CarLayout.Side.WEATHER, safe = safe) { buttonsUp = true }
+        shot("card-route", safe = safe) { overview = true }
+        
         put(1.7, 52.0)
-        shot("card-town", details = false, safe = safe)
+        shot("card-town", safe = safe)
         put(285.0, 104.0)
-        shot("card-warning", details = false, safe = safe)
+        shot("card-warning", safe = safe)
         // Smaller still.
         put(60.0, 118.0)
-        shot("card-small", details = false, safe = area(70, 400))
+        shot("card-small", safe = area(70, 400))
     }
 
     @Test fun drawsThePlainMap() {
-        put(60.0, 118.0); shot("map-far", details = false)
-        put(1.7, 52.0); shot("map-turn", details = false)
-        put(61.6, 108.0); shot("map-then", details = false)
-        put(60.0, 118.0); shot("map-wide", 1280, 720, false)
+        put(60.0, 118.0); shot("map-far")
+        put(1.7, 52.0); shot("map-turn")
+        put(61.6, 108.0); shot("map-then")
+        put(60.0, 118.0); shot("map-wide", 1280, 720)
         // Arriving after midnight, when the times carry a day.
         val night = now / 86400 * 86400 + 86400 + 4 * 3600
         TripEngine.wallClock = { night }
-        put(60.0, 118.0); shot("map-late", details = false)
+        put(60.0, 118.0); shot("map-late")
         TripEngine.wallClock = { System.currentTimeMillis() / 1000 }
         // Heading west, the truck sits to the right with the road ahead of it in view.
         val r = Fake.trip(now).route
@@ -470,14 +467,14 @@ class CarScreenTest {
         val at = now
         for (i in 0..8) fix(r.pointAt(30.0 + i * .028), 100.0, at, 278f)
         assertTrue(TripEngine.trackUp)
-        shot("map-track", details = false)
+        shot("map-track")
         TripEngine.turnMap(false)
-        shot("map-west", details = false)
+        shot("map-west")
         TripEngine.turnMap(true)
         TripEngine.wallClock = { System.currentTimeMillis() / 1000 }
         val t = ownStops(Fake.trip(now))
         TripEngine.setForTest(t, Settings(tankL = 87.0), 87.0, 0.0, false, t.route.pointAt(0.0), Double.NaN)
-        shot("map-plan", details = false)
+        shot("map-plan")
     }
 
     @Test fun drawsEveryState() {
@@ -489,6 +486,186 @@ class CarScreenTest {
         put(1.7, 52.0); shot("guide-turn")
         put(300.0, 104.0); TripEngine.holdGuide(); shot("held")
         TripEngine.setForTest(null, Settings(tankL = 87.0), 87.0, 0.0, false, LatLon(49.9, -97.1), Double.NaN); shot("empty")
+    }
+
+    private fun wide(h: Int = 415) = android.graphics.Rect(0, 70, 545, h)
+
+    /** No fuel stops in the plan, and a warning instead. */
+    private fun choose(fuel: Double, km: Double = 60.0, s: Settings = Settings(tankL = 87.0, autoBreaks = false, autoFuel = false), kmh: Double = 112.0) {
+        val t = Fake.trip(now)
+        TripEngine.setForTest(t, s, 87.0 * fuel / 100, km, true, t.route.pointAt(km), kmh)
+    }
+
+    @Test fun warnsAboutFuelInsteadOfPlanningIt() {
+        TripEngine.onAlert = null
+        choose(80.0)
+        val p = TripEngine.plan!!
+        assertTrue(p.stops.isEmpty())
+        // The fill-up it needs still counts in the arrival, without being a stop.
+        assertTrue(p.waits.isNotEmpty())
+        assertEquals(p.waits.sumOf { it.minutes }, p.stopMinutes)
+        assertNull(Fuel.warning(TripEngine))
+        choose(29.0)
+        val w = Fuel.warning(TripEngine)!!
+        println("FUEL ${w.title} ${w.text} | ${Fuel.verdict(TripEngine)}")
+        assertEquals("Fuel 29%", w.title); assertFalse(w.urgent)
+        shot("fuel-pill"); shot("fuel-pill-card", safe = wide())
+        choose(19.0); assertTrue(Fuel.warning(TripEngine)!!.urgent); shot("fuel-red"); shot("fuel-red-card", safe = wide()) { buttonsUp = true }
+        // Both levels are the driver's.
+        choose(29.0, s = TripEngine.settings.copy(fuelWarnPct = 25.0)); assertTrue(Fuel.warning(TripEngine).let { it == null || it.text.startsWith("Last") })
+        choose(24.0, s = TripEngine.settings.copy(fuelWarnPct = 35.0, reservePct = 25.0)); assertTrue(Fuel.warning(TripEngine)!!.urgent)
+
+        choose(29.0, s = Settings(tankL = 87.0, autoBreaks = false, autoFuel = false))
+        val l = Fuel.stations(TripEngine)
+        println("STATIONS " + l.map { "${it.place.name} ${it.km.toInt()} ${it.leftPct.toInt()}% ${it.offText()}" })
+        assertTrue(l.isNotEmpty() && l.zipWithNext().all { (a, b) -> a.km < b.km && a.leftPct > b.leftPct })
+        val was = Fuel.detours
+        Fuel.detours = { _, places, _ -> places.map { 2.0 } }
+        Fuel.look(TripEngine)
+        settle { Fuel.stations(TripEngine).first().addsMin == 2.0 }
+        Fuel.detours = was
+        shot("fuel", side = CarLayout.Side.FUEL); shot("fuel-card", side = CarLayout.Side.FUEL, safe = wide()); shot("fuel-wide", 1280, 720, CarLayout.Side.FUEL)
+        // A chosen station takes the warning away.
+        val s = Fuel.stations(TripEngine).first()
+        val t = TripEngine.trip!!
+        TripEngine.setForTest(t.copy(vias = listOf(Via(s.place.name, s.place.lat, s.place.lon, true, s.km, StopKind.FUEL))), TripEngine.settings, TripEngine.fuelL, 60.0, true, t.route.pointAt(60.0), 112.0)
+        assertNull(Fuel.warning(TripEngine))
+        assertEquals(1, TripEngine.plan!!.stops.size)
+        assertTrue(TripEngine.plan!!.waits.none { it.km < s.km })
+        TripEngine.setForTest(t, Settings(tankL = 87.0, autoFuel = false, autoBreaks = false), 20.0, 60.0, true, t.route.pointAt(60.0), 112.0)
+        TripEngine.filledUp()
+        assertNull(Fuel.warning(TripEngine))
+    }
+
+    @Test fun nothingMovesWhenAListOpens() {
+        choose(29.0)
+        fun draw(side: CarLayout.Side?, safe: android.graphics.Rect): Pair<Bitmap, CarLayout> {
+            val b = Bitmap.createBitmap(800, 415, Bitmap.Config.ARGB_8888)
+            val l = CarLayout(TripRenderer(TileStore(app) {})).also { it.side = side }
+            l.draw(Canvas(b), 800, 415, safe, TripEngine)
+            return b to l
+        }
+        for (safe in listOf(MapScreen.safeArea(800, 415, null, null), wide())) {
+            val (plain, l0) = draw(null, safe)
+            assertNotNull(l0.pill)
+            for (side in CarLayout.Side.entries) {
+                val (with, l) = draw(side, safe)
+                assertEquals(l0.bar, l.bar)
+                // Everything that isn't under the list is the same picture.
+                var other = 0
+                for (y in 0 until 415 step 3) for (x in 0 until 800 step 3)
+                    if (!l.covered(x.toFloat(), y.toFloat()) && l0.pill?.contains(x.toFloat(), y.toFloat()) != true && plain.getPixel(x, y) != with.getPixel(x, y)) other++
+                assertTrue("$side in $safe moved $other", other < 40 || safe == wide() && other < 900)
+                assertEquals("$side", 0, listOf(l.bar!!).count { b -> l.covered(b.centerX(), b.centerY()) })
+            }
+        }
+    }
+
+    @Test fun aListHasOneButtonAndItsRowsAnswerTaps() {
+        choose(29.0)
+        val c = TestCarContext.createCarContext(app)
+        val m = MapScreen(c)
+        val ctl = ScreenController(m).moveToState(Lifecycle.State.RESUMED)
+        fun strip() = (m.onGetTemplate() as NavigationTemplate)
+        assertEquals(4, strip().actionStrip!!.actions.size)
+        for (s in CarLayout.Side.entries) {
+            m.open(s)
+            assertEquals(listOf("Close"), strip().actionStrip!!.actions.map { it.title.toString() })
+            assertEquals(1, strip().mapActionStrip!!.actions.size)
+        }
+        m.open(null)
+        assertEquals(4, strip().actionStrip!!.actions.size)
+        ctl.moveToState(Lifecycle.State.DESTROYED)
+
+        val l = CarLayout(TripRenderer(TileStore(app) {})).also { it.side = CarLayout.Side.FUEL }
+        val b = Bitmap.createBitmap(800, 415, Bitmap.Config.ARGB_8888)
+        l.draw(Canvas(b), 800, 415, wide(), TripEngine)
+        val hits = (0 until 415 step 4).flatMap { y -> (0 until 545 step 8).mapNotNull { x -> l.tapped(x.toFloat(), y.toFloat()) } }.toSet()
+        println("TAPS $hits")
+        assertTrue(hits.contains(com.jason.roadtrip.render.Panel.Tap.BUTTON) && hits.any { it is Fuel.Station })
+    }
+
+    @Test fun holdsTheArrivalAgainstThePlan() {
+        val base = now
+        TripEngine.wallClock = { base }
+        choose(90.0, 60.0, kmh = 45.0)
+        assertTrue(Versus.known)
+        assertEquals("On plan", Versus.words(TripEngine)!!.first)
+        shot("plan-on")
+        val t = TripEngine.trip!!
+        val due = TripEngine.plan!!.arrival
+        // An hour later it's 40 km on: behind, whatever the road ahead still offers.
+        TripEngine.wallClock = { base + 3600 }
+        val p = t.route.pointAt(100.0)
+        TripEngine.onFix(Location("gps").apply { latitude = p.lat; longitude = p.lon; speed = 31f; elapsedRealtimeNanos = 200_000_000_000_000_000L })
+        TripEngine.replan()
+        val n = Versus.now(TripEngine)!!
+        val w = Versus.words(TripEngine)!!
+        println("VERSUS ${n.lateSec} ${n.addedMin} $w km ${TripEngine.kmNow}")
+        assertTrue(n.lateSec > 300); assertTrue(w.first.endsWith(" behind"))
+        shot("plan-behind"); shot("plan-behind-card", safe = wide())
+        // It survives being written down and read again.
+        val j = Versus.json()!!.toString()
+        Versus.clear(); assertNull(Versus.now(TripEngine))
+        Versus.read(org.json.JSONObject(j))
+        assertEquals(n.lateSec, Versus.now(TripEngine)!!.lateSec)
+        assertEquals(due, Versus.plannedAt(t.dest.lat, t.dest.lon))
+        // Twelve minutes at a stop nobody planned shows up on its own.
+        for (i in 1..72) Versus.stopped(i * 10.0, 10.0)
+        assertEquals(n.addedMin + 12, Versus.now(TripEngine)!!.addedMin)
+        println("VERSUS ${Versus.words(TripEngine)}")
+        shot("plan-stops"); shot("plan-list", side = CarLayout.Side.STOPS)
+        Versus.log(TripEngine, base + 7200)
+        assertEquals(12, Versus.drives[0].stoppedMin)
+        println("DRIVE " + Versus.last(t.id))
+        val d = Versus.drivesJson()
+        Versus.readDrives(d); assertEquals(d, Versus.drivesJson())
+        TripEngine.wallClock = { System.currentTimeMillis() / 1000 }
+        TripEngine.endDrive()
+    }
+
+    @Test fun choosingARestStartsTheTimerOver() {
+        choose(90.0, 60.0, Settings(tankL = 87.0, breakEveryMin = 60, autoBreaks = false, autoFuel = false, askAgainMin = 10))
+        val t = TripEngine.trip!!
+        val base = now
+        var times = 0
+        TripEngine.onAsk = { times++ }
+        var i = 0
+        fun go(min: Int) = repeat(min * 2) {
+            i++
+            TripEngine.wallClock = { base + i * 30L }
+            val p = t.route.pointAt(60 + i * .5)
+            TripEngine.onFix(Location("gps").apply { latitude = p.lat; longitude = p.lon; speed = 16.7f; elapsedRealtimeNanos = 300_000_000_000_000_000L + i * 30_000_000_000L })
+        }
+        go(62); assertEquals(1, times)
+        go(11); assertEquals(2, times)
+        shot("rest", side = CarLayout.Side.REST); shot("rest-asked", side = CarLayout.Side.REST) { asked = true }
+        shot("rest-card", side = CarLayout.Side.REST, safe = wide()) { asked = true }
+        val old = TripEngine.router
+        TripEngine.router = { _, _ -> t.route }
+        TripEngine.restSoon(TripEngine.restSpots().first().second)
+        assertEquals(0.0, TripEngine.sinceBreakSec, 0.0)
+        settle { TripEngine.trip!!.vias.any { it.kind == StopKind.BREAK } }
+        TripEngine.router = old
+        go(20); assertEquals(2, times)
+        // Off means off.
+        choose(90.0, 60.0, Settings(tankL = 87.0, breakEveryMin = 60, autoBreaks = false, autoFuel = false, askRest = false))
+        i = 0
+        go(70); assertEquals(2, times)
+        TripEngine.onAsk = null
+        TripEngine.wallClock = { System.currentTimeMillis() / 1000 }
+        TripEngine.endDrive()
+    }
+
+    @Test fun theTruckMenuChangesTheReminders() {
+        val c = TestCarContext.createCarContext(app)
+        val was = TripEngine.settings
+        for (s in listOf(com.jason.roadtrip.car.MoreScreen(c, {}, {}), com.jason.roadtrip.car.SettingsScreen(c), com.jason.roadtrip.car.RestSettings(c), com.jason.roadtrip.car.FuelSettings(c)))
+            assertTrue((s.onGetTemplate() as ListTemplate).singleList!!.items.size in 3..6)
+        assertEquals(35, com.jason.roadtrip.car.next(30, listOf(20, 25, 30, 35)))
+        assertEquals(20, com.jason.roadtrip.car.next(35, listOf(20, 25, 30, 35)))
+        TripEngine.updateSettings(was.copy(fuelWarnPct = 40.0, askRest = false, askAgainMin = 45, autoFuel = false))
+        TripEngine.updateSettings(was)
     }
 
     /** Waits for a background change to land on the main thread. */

@@ -335,142 +335,16 @@ class TripRenderer(private val tiles: TileStore) {
         c.drawPath(path, p)
     }
 
-    // ---- timeline ----
-
-    /** Weather along the bottom, with stops on the line: here on the left, the destination on the right. */
-    fun timeline(c: Canvas, box: RectF, e: TripEngine) {
-        val t = e.trip ?: return
-        val pl = e.plan ?: return
-        panel(c, box)
-        val end = t.route.totalKm
-        val from = e.kmNow
-        val span = max(end - from, .1)
-        val x0 = box.left + 30 * dp
-        val x1 = box.right - 42 * dp
-        val y = box.bottom - 18 * dp
-        fun x(km: Double) = (x0 + (km - from) / span * (x1 - x0)).toFloat()
-
-        p.style = Paint.Style.STROKE
-        p.strokeCap = Paint.Cap.BUTT
-        p.strokeWidth = 6 * dp
-        for (q in rough(e)) {
-            p.color = Ink.risk(q.risk)
-            p.strokeWidth = 13 * dp
-            c.drawLine(x(max(from, q.from)), y, x(q.to), y, p)
-            p.color = Ink.EDGE
-            p.strokeWidth = 9 * dp
-            c.drawLine(x(max(from, q.from)), y, x(q.to), y, p)
-        }
-        p.strokeWidth = 6 * dp
-        for ((a, b, risk) in bands(e)) {
-            p.color = Ink.risk(risk)
-            c.drawLine(x(a), y, x(b), y, p)
-        }
-        for (v in t.vias) {
-            if (!v.stop || v.kind != StopKind.PASS || v.km <= from) continue
-            disc(c, x(v.km), y, 9f, Ink.PANEL, Ink.TEXT)
-            Icons.pin(c, x(v.km), y, 13 * dp, Ink.TEXT, Ink.PANEL)
-        }
-        for (s in pl.stops) {
-            if (s.km <= from) continue
-            disc(c, x(s.km), y, 9f, Ink.PANEL, Ink.TEXT)
-            stopIcon(c, s, x(s.km), y, 11 * dp)
-        }
-        for (q in shut(e)) Icons.warn(c, x(max(from, q.from)), y - 14 * dp, 16 * dp, Ink.RED, Ink.BG)
-        disc(c, x0, y, 5f, Ink.ROUTE, 0xFFFFFFFF.toInt())
-        disc(c, x1, y, 9f, Ink.TEXT, Ink.BG)
-        Icons.flag(c, x1, y, 11 * dp, Ink.BG)
-
-        // One weather reading per slot, evenly spread, always including here and the destination.
-        val slots = floor((x1 - x0) / (84 * dp)).toInt().coerceIn(1, 7)
-        for (i in 0..slots) {
-            val km = from + span * i / slots
-            val w = t.wxNear(km) ?: continue
-            val at = pl.etaAt(km)
-            val v = w.at(if (e.wxNow) e.now() else at)
-            val cx = x(km)
-            text(12.5f, Ink.DIM, false)
-            p.textAlign = Paint.Align.CENTER
-            c.drawText(e.timeAt(at, km).substringAfterLast("day ").let { short(it) }, cx, box.top + 17 * dp, p)
-            if (v == null) {
-                c.drawText("–", cx, box.top + 42 * dp, p)
-                continue
-            }
-            Icons.sky(c, v.sky, v.day, cx - 13 * dp, box.top + 34 * dp, 24 * dp)
-            text(16f, if (v.risk == Risk.OK) Ink.TEXT else Ink.risk(v.risk), true)
-            p.textAlign = Paint.Align.LEFT
-            c.drawText(v.temp, cx + 2 * dp, box.top + 40 * dp, p)
-        }
-        p.textAlign = Paint.Align.LEFT
-    }
-
-    /** "Wed 3:40 PM" reads better as "3:40 PM" in a narrow slot. */
-    private fun short(s: String) = if (s.substringBefore(' ').contains(':')) s else s.substringAfter(' ')
-
-    // ---- pace ----
-
-    /** Speed against the limit, and what it's worth over the rest of the drive. */
-    fun pace(c: Canvas, box: RectF, e: TripEngine) {
-        val t = e.trip ?: return
-        val pl = e.plan ?: return
-        panel(c, box)
-        val limit = t.route.limitAt(e.kmNow)
-        val v = if (e.speed.isNaN()) 0.0 else e.speed
-        val cx = box.centerX()
-        val pc = e.pace
-        val rad = min(box.width() * .36f, box.height() * .3f)
-        val cy = box.top + rad + 14 * dp
-
-        // Dial: 40 km/h either side of the limit, blue up to it, amber then red past it.
-        val lo = if (limit.isNaN()) 0.0 else max(0.0, limit - 40)
-        val hi = if (limit.isNaN()) 140.0 else limit + 40
-        fun ang(k: Double) = (150 + 240 * ((k - lo) / (hi - lo)).coerceIn(0.0, 1.0)).toFloat()
-        r.set(cx - rad, cy - rad, cx + rad, cy + rad)
-        p.style = Paint.Style.STROKE
-        p.strokeCap = Paint.Cap.BUTT
-        p.strokeWidth = 8 * dp
-        p.color = Ink.LINE
-        c.drawArc(r, 150f, 240f, false, p)
-        if (v > 3) {
-            p.color = Ink.ROUTE
-            val top = if (limit.isNaN()) v else min(v, limit)
-            c.drawArc(r, 150f, ang(top) - 150f, false, p)
-            if (!limit.isNaN() && v > limit) {
-                p.color = if (v > limit + 15) Ink.RED else Ink.AMBER
-                c.drawArc(r, ang(limit), ang(v) - ang(limit), false, p)
-            }
-        }
-        if (!limit.isNaN()) {
-            val a = Math.toRadians(ang(limit).toDouble())
-            p.color = Ink.TEXT
-            p.strokeWidth = 3 * dp
-            val ca = Math.cos(a).toFloat()
-            val sa = Math.sin(a).toFloat()
-            c.drawLine(cx + ca * (rad - 7 * dp), cy + sa * (rad - 7 * dp), cx + ca * (rad + 7 * dp), cy + sa * (rad + 7 * dp), p)
-        }
-        p.textAlign = Paint.Align.CENTER
-        text(rad / dp * .72f, Ink.TEXT, true)
-        c.drawText(if (e.speed.isNaN()) "–" else "${Math.round(v)}", cx, cy + rad * .2f, p)
-        text(12.5f, Ink.DIM, false)
-        c.drawText(if (limit.isNaN()) "km/h" else "limit ${limit.toInt()}", cx, cy + rad * .55f, p)
-
-        var y = cy + rad + 14 * dp
-        val lines = paceLines(pc, e, pl)
-        for ((i, l) in lines.withIndex()) {
-            if (y > box.bottom - 4 * dp) break
-            text(if (i == 0) 18f else 14f, l.second, i == 0)
-            fitText(l.first, box.width() - 16 * dp)
-            c.drawText(l.first, cx, y, p)
-            y += (if (i == 0) 19 else 17) * dp
-        }
-        p.textAlign = Paint.Align.LEFT
-    }
-
     companion object {
+        /** "Wed 3:40 PM" reads better as "3:40 PM" in a narrow slot. */
+        internal fun short(s: String) = if (s.substringBefore(' ').contains(':')) s else s.substringAfter(' ')
 
         private fun rough(e: TripEngine) = e.trip?.report?.roads?.filter { it.risk != Risk.OK && it.to > e.kmNow }?.sortedBy { it.risk } ?: emptyList()
         /** How wide the two clocks are. */
         const val CLOCKS = 152
+        /** How high the title of a list and the fuel warning are. */
+        private const val HEAD = 30
+        const val PILL = 38
 
         private fun shut(e: TripEngine) = rough(e).filter { it.closed }
 
@@ -483,42 +357,6 @@ class TripRenderer(private val tiles: TileStore) {
             val pts = (0..10).map { t.route.pointAt(e.kmNow + (to - e.kmNow) * it / 10) } +
                 listOf(.05, .1, .15).map { t.route.pointAt((to + it).coerceAtMost(t.route.totalKm)) }
             return e.here?.let { pts + it } ?: pts
-        }
-
-        /** The words under the dial. Kept apart from the drawing so they can be tested. */
-        fun paceLines(pc: Pace?, e: TripEngine, pl: Itinerary): List<Pair<String, Int>> {
-            val l = gainLines(pc, e, pl)
-            val a = e.arrivals() ?: return l
-            // Right under the headline, so they're the last to go when the panel is short.
-            return l.take(1) + ("Arrive ${e.timeAt(a.mine, a.km)}" to Ink.TEXT) + l.drop(1)
-        }
-
-        /** What the pace is worth, such as "4 min sooner" and "than at the limit". */
-        fun limitText(a: TripEngine.Arrivals, e: TripEngine): Pair<String, String> {
-            val min = Math.round((a.limit - a.mine) / 60.0)
-            return if (min == 0L) "Same time" to "as at the limit"
-            else e.hm(Math.abs(min) * 60.0) + (if (min > 0) " sooner" else " later") to "than at the limit"
-        }
-
-        private fun gainLines(pc: Pace?, e: TripEngine, pl: Itinerary): List<Pair<String, Int>> {
-            val left = "${(pl.route.totalKm - e.kmNow).toInt()} km to go"
-            if (pc == null) return listOf(left to Ink.TEXT, "Fuel ${e.fuelPct()?.toInt() ?: 100}%" to Ink.DIM)
-            val gain = Pace.minutesText(pc.minutes)
-            val cost = TripEngine.money(pc.cost)
-            val stop = if (pc.extraStops > 0) " + a fuel stop" else ""
-            return if (pc.whatIf) listOf(
-                "Good pace" to Ink.GREEN,
-                "10 over saves $gain" to Ink.DIM,
-                "and costs $cost$stop" to Ink.DIM,
-            ) else if (pc.extraStops > 0 && pc.netMinutes <= 1) listOf(
-                "${pc.overKmh} over gains nothing" to Ink.AMBER,
-                "The extra fuel stop" to Ink.TEXT,
-                "eats the $gain" to Ink.TEXT,
-            ) else listOf(
-                "${pc.overKmh} over" to Ink.AMBER,
-                "Arrive $gain sooner" to Ink.TEXT,
-                "for $cost$stop" to Ink.TEXT,
-            )
         }
 
         /** Route pieces with the weather risk that applies to each, half-way between forecast points. */
@@ -634,37 +472,6 @@ class TripRenderer(private val tiles: TileStore) {
         return out.ifEmpty { listOf("") }
     }
 
-    // ---- arrival ----
-
-    /** Top line on the car screen: when you get there and what it's like. */
-    fun arrival(c: Canvas, box: RectF, e: TripEngine) {
-        val t = e.trip ?: return
-        val pl = e.plan ?: return
-        panel(c, box)
-        // On a trip with a night in it, tonight's stop is the arrival that matters.
-        val bed = pl.stops.firstOrNull { it.night && it.km > e.kmNow }
-        val km = bed?.km ?: t.route.totalKm
-        val w = if (bed != null) t.wxNear(km) else t.wx.lastOrNull()
-        val at = e.etaOf(km, bed?.eta ?: pl.arrival)
-        val wx = w?.at(at)
-        text(17f, Ink.TEXT, true)
-        val spare = if (bed == null) com.jason.roadtrip.Ahead.spareText(pl)?.let { "  ($it)" } ?: "" else ""
-        val a = "${bed?.name ?: t.dest.name}  ${e.timeAt(at, km)}$spare"
-        val room = box.width() - (if (wx != null) 220 else 20) * dp
-        fitText(a, room)
-        c.drawText(a, box.left + 10 * dp, box.centerY() + 6 * dp, p)
-        if (wx != null) {
-            text(15f, if (wx.risk == Risk.OK) Ink.TEXT else Ink.risk(wx.risk), true)
-            val s = "${wx.temp} ${wx.label}"
-            fitText(s, 160 * dp)
-            p.textAlign = Paint.Align.RIGHT
-            c.drawText(s, box.right - 10 * dp, box.centerY() + 5 * dp, p)
-            val tw = p.measureText(s)
-            p.textAlign = Paint.Align.LEFT
-            Icons.sky(c, wx.sky, wx.day, box.right - tw - 26 * dp, box.centerY(), 22 * dp)
-        }
-    }
-
     // ---- the plain map ----
 
     /** The next turn on a green card: how far, which way, which road, and what follows right after. */
@@ -711,10 +518,11 @@ class TripRenderer(private val tiles: TileStore) {
         val km = bed?.km ?: t.route.totalKm
         val at = e.etaOf(km, bed?.eta ?: pl.arrival)
         val x = box.left + 14 * dp
-        val a = if (box.width() >= 330 * dp) e.barTimes() else null
         val x2 = box.right - 152 * dp
-        val finding = a == null && box.width() >= 330 * dp && e.findingPace()
-        val room = (if (a != null || finding) x2 - 20 * dp else box.right - 8 * dp) - x
+        val wide = box.width() >= 330 * dp
+        val finding = wide && e.findingPace()
+        val versus = if (wide && !finding) com.jason.roadtrip.Versus.words(e) else null
+        val room = (if (versus != null || finding) x2 - 20 * dp else box.right - 8 * dp) - x
         text(25f, if (pl.spare.let { it != null && it < 0 }) Ink.RED else Ink.GREEN, true)
         val left = e.hm((at - if (e.driving) e.now() else pl.startEpoch).coerceAtLeast(0).toDouble())
         c.drawText(left, x, box.top + 29 * dp, p)
@@ -723,143 +531,170 @@ class TripRenderer(private val tiles: TileStore) {
         c.drawText("${(km - e.kmNow).toInt()} km · ${e.timeAt(at, km)}", x, box.top + 50 * dp, p)
         text(12.5f, Ink.DIM, false)
         c.drawText(wrap("${if (next != null) "next: " else "to "}${bed?.name ?: t.dest.name}", room, 1)[0], x, box.top + 66 * dp, p)
-        if (a == null && !finding) return
+        if (versus == null && !finding) return
         p.color = Ink.LINE
         c.drawRect(x2 - 14 * dp, box.top + 12 * dp, x2 - 13 * dp, box.bottom - 12 * dp, p)
-        if (a == null) {
+        val (much, than) = versus ?: ("" to "")
+        if (finding) {
             text(13f, Ink.DIM, false)
             c.drawText("Working out", x2, box.top + 33 * dp, p)
             c.drawText("your pace", x2, box.top + 51 * dp, p)
             return
         }
-        val (much, than) = limitText(a, e)
-        text(17f, if (a.mine < a.limit - 30) Ink.AMBER else Ink.TEXT, true)
+        text(17f, Ink.TEXT, true)
         fitText(much, box.right - 10 * dp - x2)
         c.drawText(much, x2, box.top + 33 * dp, p)
         text(13f, Ink.DIM, false)
+        fitText(than, box.right - 8 * dp - x2)
         c.drawText(than, x2, box.top + 55 * dp, p)
     }
 
-    /** Every stop still ahead and the destination, with the arrival at this speed and at the limit side by side. */
-    fun stopList(c: Canvas, box: RectF, e: TripEngine) {
-        val t = e.trip ?: return
-        val all = e.stopTimes()
-        if (all.isEmpty()) return
-        val head = 28 * dp
-        val row = 43 * dp
-        // The destination always stays on the list.
-        val fits = ((box.height() - head) / row).toInt().coerceAtLeast(2)
-        val l = if (all.size <= fits) all else all.take(fits - 1) + all.last()
-        fill(c, RectF(box.left, box.top, box.right, box.top + head + row * l.size), Ink.PANEL)
-        val two = l.any { it.mine != null }
+    fun iconFor(s: Stop?): (Canvas, Float, Float, Float) -> Unit = { c, x, y, d ->
+        if (s != null) stopIcon(c, s, x, y, 22 * d)
+        else {
+            p.color = Ink.TEXT
+            c.drawCircle(x, y, 11 * d, p)
+            Icons.flag(c, x, y, 11 * d, Ink.BG)
+        }
+    }
+
+    /** How many rows of a list fit in [box], and how high they are. */
+    private fun rows(q: Panel, box: RectF): Pair<Int, Float> {
+        val room = box.height() - HEAD * dp
+        val high = (if (q.slim) 29 else 43) * dp
+        val n = (room / high).toInt()
+        // Beside the media card a little lower makes a third one fit.
+        return if (q.slim || n >= 3) n.coerceAtLeast(1) to high else if (room / 3 >= 38 * dp) 3 to room / 3 else n.coerceAtLeast(1) to high
+    }
+
+    /** How high the list is when drawn in [box]. */
+    fun high(q: Panel, box: RectF) = rows(q, box).let { (n, row) -> HEAD * dp + row * min(n, q.lines.size) }
+
+    fun pages(q: Panel, box: RectF) = rows(q, box).first.let { (q.lines.size + it - 1) / it }.coerceAtLeast(1)
+
+    /** Draws a list and returns what each spot on it means when tapped. The first page is 0. */
+    fun panel(c: Canvas, box: RectF, q: Panel, page: Int): List<Pair<RectF, Any>> {
+        val taps = ArrayList<Pair<RectF, Any>>()
+        val (fits, row) = rows(q, box)
+        // The last page is a full one too.
+        val from = min(page * fits, max(0, q.lines.size - fits))
+        val l = q.lines.drop(from).take(fits)
+        val head = HEAD * dp
+        val b = RectF(box.left, box.top, box.right, box.top + head + row * l.size)
+        // Solid, because it can lie over the truck or the words of the next turn.
+        fill(c, b, Ink.PANEL or (0xFF shl 24))
+        val x0 = box.left + 12 * dp
         val x2 = box.right - 12 * dp
-        val x1 = x2 - 84 * dp
+        val step = 84 * dp
+        var right = x2
+        if (q.button != null) {
+            text(14f, Ink.TEXT, true)
+            val chip = RectF(box.right - p.measureText(q.button) - 30 * dp, box.top + 4 * dp, box.right - 6 * dp, box.top + head - 2 * dp)
+            p.color = Ink.LINE
+            c.drawRoundRect(chip, 8 * dp, 8 * dp, p)
+            p.color = Ink.TEXT
+            c.drawText(q.button, chip.left + 12 * dp, chip.centerY() + 5 * dp, p)
+            taps += RectF(chip.left - 6 * dp, box.top, box.right, box.top + head) to Panel.Tap.BUTTON
+            right = chip.left - 8 * dp
+        }
         text(13f, Ink.DIM, false)
-        c.drawText(if (l.size < all.size) "${all.size - l.size} more not shown" else "Stops ahead", box.left + 12 * dp, box.top + 20 * dp, p)
         p.textAlign = Paint.Align.RIGHT
-        if (two) c.drawText("Your pace", x1, box.top + 20 * dp, p)
-        c.drawText(if (two) "At limit" else "Arrival", x2, box.top + 20 * dp, p)
+        q.heads.reversed().forEachIndexed { i, s ->
+            c.drawText(s, right - step * i, box.top + 21 * dp, p)
+        }
         p.textAlign = Paint.Align.LEFT
+        if (q.heads.isNotEmpty()) right -= step * (q.heads.size - 1) + 60 * dp
+        val more = if (q.lines.size > l.size) "${from + 1}–${from + l.size} of ${q.lines.size}" else ""
+        text(13f, Ink.ROUTE, true)
+        val used = if (more.isEmpty()) 0f else p.measureText(more) + 24 * dp
+        text(if (q.color == Ink.DIM) 13f else 15f, q.color, q.color != Ink.DIM)
+        fitText(q.title, right - used - x0)
+        val title = wrap(q.title, right - used - x0, 1)[0]
+        c.drawText(title, x0, box.top + 21 * dp, p)
+        if (more.isNotEmpty()) {
+            val x = x0 + p.measureText(title) + 10 * dp
+            text(13f, Ink.ROUTE, true)
+            c.drawText(more, x, box.top + 21 * dp, p)
+            // Points down: there's more below.
+            val at = x + p.measureText(more) + 9 * dp
+            path.reset()
+            path.moveTo(at - 4 * dp, box.top + 14 * dp)
+            path.lineTo(at + 4 * dp, box.top + 14 * dp)
+            path.lineTo(at, box.top + 20 * dp)
+            path.close()
+            c.drawPath(path, p)
+            taps += RectF(box.left, box.top, right, box.top + head) to Panel.Tap.MORE
+        }
         for ((i, s) in l.withIndex()) {
             val y = box.top + head + row * i
+            p.style = Paint.Style.FILL
             p.color = Ink.LINE
-            c.drawRect(box.left + 12 * dp, y, x2, y + dp, p)
-            val stop = s.stop
-            if (stop != null) stopIcon(c, stop, box.left + 24 * dp, y + row / 2, 22 * dp)
-            else {
-                p.color = Ink.TEXT
-                c.drawCircle(box.left + 24 * dp, y + row / 2, 11 * dp, p)
-                Icons.flag(c, box.left + 24 * dp, y + row / 2, 11 * dp, Ink.BG)
+            c.drawRect(x0, y, x2, y + dp, p)
+            if (s.key != null) taps += RectF(box.left, y, box.right, y + row) to s.key
+            if (q.slim) {
+                val base = y + row / 2 + 6 * dp
+                text(14f, s.color, false)
+                c.drawText(s.title, x0, base, p)
+                val left = x0 + p.measureText(s.title) + 12 * dp
+                text(17f, Ink.TEXT, true)
+                p.textAlign = Paint.Align.RIGHT
+                fitText(s.cols[0].first, x2 - left)
+                c.drawText(s.cols[0].first, x2, base, p)
+                p.textAlign = Paint.Align.LEFT
+                continue
             }
-            val x = box.left + 44 * dp
-            val room = (if (two) x1 else x2) - 74 * dp - x
-            text(15f, Ink.TEXT, true)
-            c.drawText(wrap(stop?.let { it.name.ifEmpty { it.town.ifEmpty { it.kind } } } ?: t.dest.name, room, 1)[0], x, y + 19 * dp, p)
-            text(12.5f, Ink.DIM, false)
-            val stay = if (stop == null) "" else if (stop.night) " · overnight" else " · ${stop.minutes} min stop"
-            c.drawText(wrap("${Math.round(s.km - e.kmNow)} km$stay", room, 1)[0], x, y + 36 * dp, p)
+            s.icon?.invoke(c, box.left + 24 * dp, y + row / 2, dp)
+            val up = y + row / 2 - 2.5f * dp
+            val down = y + row / 2 + 14.5f * dp
+            val x = if (s.icon == null) x0 else box.left + 44 * dp
+            var wide = 0f
+            var low = 0f
             p.textAlign = Paint.Align.RIGHT
-            for ((right, at) in listOf(x1 to s.mine, x2 to s.limit)) {
-                if (at == null) continue
-                val said = e.timeAt(at, s.km)
-                // The day and the time zone go under the time, when they need saying.
-                val parts = short(said).split(" ", limit = 3)
-                val under = listOfNotNull(said.substringBefore(' ').takeIf { said != short(said) }, parts.getOrNull(2)).joinToString(" ")
+            s.cols.reversed().forEachIndexed { k, (big, under) ->
+                val at = x2 - step * k
                 text(15f, Ink.TEXT, true)
-                c.drawText(parts.take(2).joinToString(" "), right, y + (if (under.isEmpty()) 27 else 19) * dp, p)
-                if (under.isEmpty()) continue
+                c.drawText(big, at, if (under.isEmpty()) y + row / 2 + 5.5f * dp else up, p)
+                if (big.isNotEmpty()) wide = x2 - at + p.measureText(big)
                 text(12.5f, Ink.DIM, false)
-                c.drawText(under, right, y + 36 * dp, p)
+                c.drawText(under, at, down, p)
+                low = max(low, x2 - at + p.measureText(under))
+                if (under.isEmpty()) low = max(low, wide)
             }
             p.textAlign = Paint.Align.LEFT
+            text(15f, s.color, true)
+            c.drawText(wrap(s.title, x2 - wide - 10 * dp - x, 1)[0], x, if (s.sub.isEmpty()) y + row / 2 + 5.5f * dp else up, p)
+            text(12.5f, s.subColor, false)
+            c.drawText(wrap(s.sub, x2 - low - 10 * dp - x, 1)[0], x, down, p)
         }
+        return taps
     }
 
-    /** The weather at each stop and on arrival, with the warnings in between. */
-    fun weatherList(c: Canvas, box: RectF, e: TripEngine) {
-        val all = com.jason.roadtrip.Ahead.weatherList(e)
-        if (all.isEmpty()) return
-        val head = 28 * dp
-        val row = 43 * dp
-        val fits = ((box.height() - head) / row).toInt().coerceAtLeast(2)
-        // The destination and the worst warning always stay on the list.
-        val worst = all.filter { it.warning != null }.maxByOrNull { it.wx!!.risk }
-        val keep = setOfNotNull(all.last(), worst)
-        val l = if (all.size <= fits) all else (keep + (all - keep).take((fits - keep.size).coerceAtLeast(0))).sortedBy { it.km }
-        fill(c, RectF(box.left, box.top, box.right, box.top + head + row * l.size), Ink.PANEL)
-        val x2 = box.right - 12 * dp
-        text(13f, Ink.DIM, false)
-        c.drawText(if (l.size < all.size) "Weather when you get there · ${all.size - l.size} more not shown" else "Weather when you get there", box.left + 12 * dp, box.top + 20 * dp, p)
-        for ((i, s) in l.withIndex()) {
-            val y = box.top + head + row * i
-            p.color = Ink.LINE
-            c.drawRect(box.left + 12 * dp, y, x2, y + dp, p)
-            val x = s.wx
-            val bad = x != null && x.risk != Risk.OK
-            if (s.warning != null) Icons.warn(c, box.left + 24 * dp, y + row / 2, 24 * dp, Ink.risk(x!!.risk), Ink.BG)
-            else if (x != null) Icons.sky(c, x.sky, x.day, box.left + 24 * dp, y + row / 2, 26 * dp)
-            // What it's like, on the right. A warning says that in its name, so there it's the wind.
-            val said = if (x == null) "No forecast yet" else if (s.warning != null) "gusts ${x.gustKmh.toInt()} km/h" else x.label
-            p.textAlign = Paint.Align.RIGHT
-            text(15f, Ink.TEXT, true)
-            if (x != null) c.drawText(x.temp, x2, y + 19 * dp, p)
-            text(12.5f, if (bad && s.warning == null) Ink.risk(x!!.risk) else Ink.DIM, false)
-            c.drawText(said, x2, y + 36 * dp, p)
-            val used = p.measureText(said)
-            p.textAlign = Paint.Align.LEFT
-            val left = box.left + 44 * dp
-            text(15f, if (s.warning != null) Ink.risk(x!!.risk) else Ink.TEXT, true)
-            c.drawText(wrap(s.name, x2 - 52 * dp - left, 1)[0], left, y + 19 * dp, p)
-            text(12.5f, Ink.DIM, false)
-            val away = Math.round(s.km - e.kmNow)
-            val where = s.warning?.let { w ->
-                (if (away < 1) "Here" else "In $away km") + ", for ${Math.round(w.to - s.km).coerceAtLeast(1)} km"
-            } ?: "$away km · ${s.time}"
-            c.drawText(wrap(where, x2 - used - 10 * dp - left, 1)[0], left, y + 36 * dp, p)
-        }
-    }
-
-    /** The numbers on the info page. The rows share the height there is. */
-    fun info(c: Canvas, box: RectF, e: TripEngine) {
-        val l = com.jason.roadtrip.Whereabouts.lines(e)
-        val row = min(38 * dp, box.height() / l.size)
-        fill(c, RectF(box.left, box.top, box.right, box.top + row * l.size), Ink.PANEL)
-        val x1 = box.left + 14 * dp
-        val x2 = box.right - 12 * dp
-        for ((i, s) in l.withIndex()) {
-            val y = box.top + row * i
-            val base = y + row / 2 + 6 * dp
-            p.color = Ink.LINE
-            if (i > 0) c.drawRect(x1, y, x2, y + dp, p)
-            text(14f, Ink.DIM, false)
-            c.drawText(s.name, x1, base, p)
-            val left = x1 + p.measureText(s.name) + 12 * dp
-            p.textAlign = Paint.Align.RIGHT
-            text(17f, Ink.TEXT, true)
-            fitText(s.value, x2 - left)
-            c.drawText(s.value, x2, base, p)
-            p.textAlign = Paint.Align.LEFT
-        }
+    /** The low fuel warning, standing on [bottom]. Returns where it is, for taps on it. */
+    fun fuelPill(c: Canvas, left: Float, bottom: Float, most: Float, w: com.jason.roadtrip.Fuel.Warning): RectF {
+        val color = if (w.urgent) Ink.RED else Ink.AMBER
+        text(17f, color, true)
+        val a = p.measureText(w.title)
+        text(14f, Ink.TEXT, false)
+        val b = RectF(left, bottom - PILL * dp, left + min(most, 40 * dp + a + 10 * dp + p.measureText(w.text) + 26 * dp), bottom)
+        fill(c, b, Ink.PANEL)
+        Icons.pump(c, b.left + 21 * dp, b.centerY(), 21 * dp, color, Ink.PANEL)
+        text(17f, color, true)
+        c.drawText(w.title, b.left + 38 * dp, b.centerY() + 6 * dp, p)
+        text(14f, Ink.TEXT, false)
+        val x = b.left + 48 * dp + a
+        fitText(w.text, b.right - 22 * dp - x)
+        c.drawText(w.text, x, b.centerY() + 5 * dp, p)
+        // An arrow, because it opens something.
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = 2 * dp
+        p.color = Ink.DIM
+        path.reset()
+        path.moveTo(b.right - 15 * dp, b.centerY() - 5 * dp)
+        path.lineTo(b.right - 10 * dp, b.centerY())
+        path.lineTo(b.right - 15 * dp, b.centerY() + 5 * dp)
+        c.drawPath(path, p)
+        p.style = Paint.Style.FILL
+        return b
     }
 
     /** A warning that's close, standing on [bottom]. */

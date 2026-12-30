@@ -386,6 +386,9 @@ class MainActivity : Activity() {
             body.addView(note("$spare.$leave", if ((p.spare ?: 0) < 0) Ink.RED else Ink.GREEN))
         }
 
+        if (e.driving) Versus.words(e)?.let { (a, b) -> body.addView(note(if (a == "On plan") "On plan." else "$a, $b.", Ink.DIM)) }
+        if (p.waits.isNotEmpty()) body.addView(note("The arrival time counts ${p.waits.sumOf { it.minutes }} min for " +
+            (if (p.waits.size == 1) "a fill-up" else "${p.waits.size} fill-ups") + ". You choose the station on the way.", Ink.DIM))
         if (e.gainedSec > 30) body.addView(note("Driving over the limit has gained ${e.hm(e.gainedSec)} so far and burned " +
             "${e.money(e.burnedL * e.settings.price)} of extra fuel.", Ink.AMBER))
         for (w in p.warnings) body.addView(note(w, Ink.AMBER))
@@ -516,6 +519,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             addView(label(s.title, 16f, Ink.TEXT, true))
             if (s.detail.isNotEmpty()) addView(label(s.detail, 13f, Ink.DIM))
+            Versus.last(s.id)?.let { addView(label(it, 13f, Ink.DIM)) }
             if (s.depart > TripEngine.now()) addView(label("Leaving ${TripEngine.time(s.depart, java.util.TimeZone.getDefault().getOffset(s.depart * 1000) / 1000)}", 13f, Ink.DIM))
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         addView(button("Edit", false) { savedDialog(s) }, LinearLayout.LayoutParams(WRAP_CONTENT, dp(48)).apply { leftMargin = dp(8) })
@@ -931,14 +935,19 @@ class MainActivity : Activity() {
         })
         val tank = field("Tank size (L)", n(s.tankL))
         val per = field("Highway fuel use at 100 km/h (L/100 km)", n(s.per100))
-        val res = field("Refuel before the tank drops below (%)", n(s.reservePct))
-        val price = field("Fuel price ($ per L)", n(s.price))
-        val every = field("Break every (minutes of driving)", "${s.breakEveryMin}")
-        val auto = android.widget.CheckBox(this).apply {
-            text = "Put breaks in the plan. Otherwise I'll ask how you're doing."
-            isChecked = s.autoBreaks
+        val warn = field("Fuel warning on the truck screen at (%)", n(s.fuelWarnPct))
+        val res = field("Keep in reserve, warning turns red at (%)", n(s.reservePct))
+        fun check(t: String, on: Boolean) = android.widget.CheckBox(this).apply {
+            text = t
+            isChecked = on
             box.addView(this)
         }
+        val fuels = check("Put fuel stops in the plan. Otherwise the truck screen warns you and you choose a station.", s.autoFuel)
+        val price = field("Fuel price ($ per L)", n(s.price))
+        val every = field("Rest reminder every (minutes of driving)", "${s.breakEveryMin}")
+        val again = field("Ask again after \"I'm good\" (minutes)", "${s.askAgainMin}")
+        val asks = check("Ask if I want a rest", s.askRest)
+        val auto = check("Put breaks in the plan at that interval", s.autoBreaks)
         val len = field("Break length (minutes)", "${s.breakMin}")
         val fill = field("Fuel stop length (minutes)", "${s.fuelMin}")
         val fast = field("Fast food stop length (minutes)", "${s.fastMin}")
@@ -955,6 +964,8 @@ class MainActivity : Activity() {
                     every.d(s.breakEveryMin.toDouble(), 20.0, 600.0).toInt(), len.d(s.breakMin.toDouble(), 0.0, 180.0).toInt(),
                     fill.d(s.fuelMin.toDouble(), 0.0, 60.0).toInt(),
                     fast.d(s.fastMin.toDouble(), 0.0, 180.0).toInt(), meal.d(s.mealMin.toDouble(), 0.0, 300.0).toInt(), auto.isChecked,
+                    fuels.isChecked, asks.isChecked, again.d(s.askAgainMin.toDouble(), 5.0, 240.0).toInt(),
+                    maxOf(warn.d(s.fuelWarnPct, 0.0, 90.0), res.d(s.reservePct, 0.0, 60.0)),
                 ))
             }.show()
     }

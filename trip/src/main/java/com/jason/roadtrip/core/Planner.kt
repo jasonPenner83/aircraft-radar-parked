@@ -15,6 +15,13 @@ data class Settings(
     val mealMin: Int = 60,
     /** Puts a break in the plan every [breakEveryMin]. Without it, the app asks along the way instead. */
     val autoBreaks: Boolean = true,
+    /** Puts fuel stops in the plan. Without it, the app warns at [fuelWarnPct] and the driver picks a station. */
+    val autoFuel: Boolean = true,
+    /** Asks how the driver is doing every [breakEveryMin]. */
+    val askRest: Boolean = true,
+    /** How long after "I'm good" to ask again. */
+    val askAgainMin: Int = 30,
+    val fuelWarnPct: Double = 30.0,
 ) {
     fun minutes(k: StopKind) = when (k) {
         StopKind.BREAK -> breakMin
@@ -107,6 +114,8 @@ class Itinerary(
     val warnings: List<String>,
     /** When you need to be there, or 0. */
     val arriveBy: Long = 0,
+    /** Fill-ups the trip needs that the driver hasn't picked a station for. They take time but aren't stops yet. */
+    val waits: List<Stop> = emptyList(),
 ) {
     /** Seconds to spare against [arriveBy]; negative means late. Null without a set time. */
     val spare get() = if (arriveBy > 0) arriveBy - arrival else null
@@ -116,12 +125,11 @@ class Itinerary(
 
     fun etaAt(km: Double): Long {
         val drive = route.secAt(km) - route.secAt(fromKm)
-        val waits = stops.filter { it.km < km }.sumOf { it.minutes * 60L }
-        return startEpoch + drive.toLong() + waits
+        return startEpoch + drive.toLong() + (stops + waits).filter { it.km < km }.sumOf { it.minutes * 60L }
     }
 
     val arrival get() = etaAt(route.totalKm)
-    val stopMinutes get() = stops.filter { !it.night }.sumOf { it.minutes }
+    val stopMinutes get() = (stops + waits).filter { !it.night }.sumOf { it.minutes }
 }
 
 object Planner {
@@ -164,7 +172,9 @@ object Planner {
         /** Drives from [from] through stops [k] and on, adding to [stops], and returns the last stretch. */
         fun run(from: Double, start: Long, fuel: Double, awake: Double, k: Int, stops: MutableList<Stop>, warnings: MutableList<String>): Leg {
             val n = ahead.getOrNull(k)
-            val day = leg(route, pois, towns, from, n?.km ?: route.totalKm, start, fuel, awake, s, noBreak)
+            // A station the driver picked may cut into the reserve: that's what it's for.
+            val floor = if (!s.autoFuel && n?.kind == StopKind.FUEL) s.tankL * .03 else s.reserveL
+            val day = leg(route, pois, towns, from, n?.km ?: route.totalKm, start, fuel, awake, s, noBreak, floor)
             stops += day.stops
             warnings += day.warnings
             if (n == null) return day
@@ -200,9 +210,10 @@ object Planner {
         }
 
         val last = run(fromKm, startEpoch, fuelL, sinceBreakSec, 0, stops, warnings)
+        val waits = if (s.autoFuel) emptyList() else stops.filter { it.own == null && it.fuel && !it.rest }
         return Itinerary(
-            route, fromKm, startEpoch, stops, (route.totalKm - fromKm) * s.per100 / 100,
-            (last.fuel / s.tankL * 100).toInt(), warnings.distinct(), arriveBy,
+            route, fromKm, startEpoch, stops - waits.toSet(), (route.totalKm - fromKm) * s.per100 / 100,
+            (last.fuel / s.tankL * 100).toInt(), warnings.distinct(), arriveBy, waits,
         )
     }
 
@@ -228,6 +239,7 @@ object Planner {
         sinceBreakSec: Double,
         s: Settings,
         noBreak: List<Double>,
+        floorL: Double,
     ): Leg {
         val lPerKm = s.per100 / 100
         val stops = ArrayList<Stop>()
@@ -243,7 +255,7 @@ object Planner {
         while (stops.size < 40) {
             // Keep offering the stop you're pulling up to; between planned stops, leave some road.
             val gap = if (stops.isEmpty()) 0.0 else 5.0
-            val toReserve = pos + max(0.0, fuel - s.reserveL) / lPerKm
+            val toReserve = pos + max(0.0, fuel - floorL) / lPerKm
             val toEmpty = pos + fuel / lPerKm
             val breakKm = route.kmAt(route.secAt(pos) + max(0.0, breakSec - awake))
             val needFuel = toReserve < end
@@ -303,7 +315,7 @@ object Planner {
             val pct = (fuel / s.tankL * 100).toInt()
             // Fill at any station stop where there's room and the tank won't make it to the end.
             val fill = (poi?.fuel == true || (poi == null && fuelDrives)) &&
-                (fuelDrives || (pct < 50 && fuel - (end - km) * lPerKm < s.reserveL))
+                (fuelDrives || (pct < 50 && fuel - (end - km) * lPerKm < floorL))
             val rest = needBreak && (awake >= breakSec * 0.6 || !fill)
             val litres = if (fill) s.tankL - fuel else 0.0
             val minutes = if (fill && rest) max(s.breakMin, s.fuelMin) else if (fill) s.fuelMin else s.breakMin

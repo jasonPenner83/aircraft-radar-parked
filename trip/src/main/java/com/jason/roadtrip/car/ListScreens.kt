@@ -22,6 +22,8 @@ import com.jason.roadtrip.core.LatLon
 import com.jason.roadtrip.core.StopKind
 import com.jason.roadtrip.net.Place
 import com.jason.roadtrip.net.Search
+import com.jason.roadtrip.core.Settings
+import com.jason.roadtrip.render.CarLayout
 import com.jason.roadtrip.render.Theme
 import androidx.core.graphics.drawable.IconCompat
 import java.util.concurrent.Executors
@@ -85,39 +87,109 @@ class MenuScreen(ctx: CarContext) : Screen(ctx) {
 }
 
 /** Everything that doesn't need a button on the map. Six rows is all Android Auto allows on the road. */
-class MoreScreen(ctx: CarContext, private val info: () -> Unit, private val whole: () -> Unit) : Screen(ctx) {
+class MoreScreen(ctx: CarContext, private val open: (CarLayout.Side) -> Unit, private val whole: () -> Unit) : Screen(ctx) {
     override fun onGetTemplate(): Template {
         val list = ItemList.Builder()
-        fun row(title: String, text: String, image: Int, opens: Boolean = false, tap: () -> Unit) {
-            list.addItem(Row.Builder().setTitle(title).addText(text).setImage(icon(image), Row.IMAGE_TYPE_ICON).setBrowsable(opens).setOnClickListener(tap).build())
-        }
         val trip = TripEngine.trip != null
-        if (trip) row("Add a stop", "Food, fuel, sleep, a place by name or a new destination", R.drawable.ic_search, true) { screenManager.push(MenuScreen(carContext)) }
-        row("Info", "Road, position, altitude, province and time zone", R.drawable.ic_info) {
-            info()
+        fun show(s: CarLayout.Side) {
+            open(s)
             screenManager.popToRoot()
         }
-        if (trip) row("Whole route", "The compass button goes back to the truck", R.drawable.ic_route) {
-            whole()
-            screenManager.popToRoot()
+        if (trip) {
+            list.addItem(line("Add a stop", "Food, fuel, sleep, a place by name or a new destination", R.drawable.ic_search, true) { screenManager.push(MenuScreen(carContext)) })
+            list.addItem(line("Fuel", "Stations ahead, and whether the tank lasts", R.drawable.ic_fuel) { show(CarLayout.Side.FUEL) })
+            list.addItem(line("Everything ahead", "Stops, weather and road reports in order", R.drawable.ic_list, true) { screenManager.push(AheadScreen(carContext)) })
+            list.addItem(line("Whole route", "The compass button goes back to the truck", R.drawable.ic_route) {
+                whole()
+                screenManager.popToRoot()
+            })
         }
+        list.addItem(line("Info", "Road, position, altitude, province and time zone", R.drawable.ic_info) { show(CarLayout.Side.INFO) })
+        list.addItem(line("Settings", "Directions, rest reminder, fuel warning and looks", R.drawable.ic_auto, true) { screenManager.push(SettingsScreen(carContext)) })
+        return page("Menu", list)
+    }
+}
+
+private fun Screen.line(title: String, text: String, image: Int, opens: Boolean = false, tap: () -> Unit): Row =
+    Row.Builder().setTitle(title).addText(text).setImage(icon(image), Row.IMAGE_TYPE_ICON).setBrowsable(opens).setOnClickListener(tap).build()
+
+private fun page(title: String, list: ItemList.Builder): Template =
+    ListTemplate.Builder().setTitle(title).setHeaderAction(Action.BACK).setSingleList(list.build()).build()
+
+/** What can be changed from the truck. The phone has the rest. */
+class SettingsScreen(ctx: CarContext) : Screen(ctx) {
+    override fun onGetTemplate(): Template {
+        val list = ItemList.Builder()
+        val s = TripEngine.settings
         val talking = TripEngine.guide == Guide.VOICE && !TripEngine.held
-        row("Spoken directions", if (talking) "On" else "Off", if (talking) R.drawable.ic_voice else R.drawable.ic_mute) {
+        list.addItem(line("Spoken directions", if (talking) "On" else "Off", if (talking) R.drawable.ic_voice else R.drawable.ic_mute) {
             TripEngine.setGuide(if (talking) Guide.SILENT else Guide.VOICE)
             invalidate()
-        }
-        row("Theme", TripEngine.theme.label, R.drawable.ic_auto, true) { screenManager.push(ThemeScreen(carContext)) }
+        })
+        list.addItem(line("Rest reminder", if (s.askRest) "Every ${TripEngine.hm(s.breakEveryMin * 60.0)}" else "Off", R.drawable.ic_cup, true) {
+            screenManager.push(RestSettings(carContext))
+        })
+        list.addItem(line("Fuel warning", "At ${s.fuelWarnPct.toInt()}%, red at ${s.reservePct.toInt()}%", R.drawable.ic_fuel, true) { screenManager.push(FuelSettings(carContext)) })
+        list.addItem(line("Theme", TripEngine.theme.label, R.drawable.ic_auto, true) { screenManager.push(ThemeScreen(carContext)) })
         val plain = TripEngine.theme == Theme.STANDARD
         val (look, image) = when (TripEngine.look) {
             TripEngine.Look.AUTO -> "Light by day, dark by night" to R.drawable.ic_auto
             TripEngine.Look.LIGHT -> "Always light" to R.drawable.ic_light
             TripEngine.Look.DARK -> "Always dark" to R.drawable.ic_dark
         }
-        row("Light or dark", if (plain) look else "${TripEngine.theme.label} is always dark", if (plain) image else R.drawable.ic_dark) {
+        list.addItem(line("Light or dark", if (plain) look else "${TripEngine.theme.label} is always dark", if (plain) image else R.drawable.ic_dark) {
             if (plain) TripEngine.nextLook()
             invalidate()
-        }
-        return ListTemplate.Builder().setTitle("Menu").setHeaderAction(Action.BACK).setSingleList(list.build()).build()
+        })
+        return page("Settings", list)
+    }
+}
+
+/** The choice after [now], back to the first after the last one. */
+internal fun next(now: Int, l: List<Int>) = l.firstOrNull { it > now } ?: l.first()
+
+/** Each tap goes to the next value, so there's no further screen to open while driving. */
+class RestSettings(ctx: CarContext) : Screen(ctx) {
+    private fun set(s: Settings) {
+        TripEngine.updateSettings(s)
+        invalidate()
+    }
+
+    override fun onGetTemplate(): Template {
+        val s = TripEngine.settings
+        val list = ItemList.Builder()
+        list.addItem(line("Ask if I want a rest", if (s.askRest) "On" else "Off", R.drawable.ic_cup) { set(s.copy(askRest = !s.askRest)) })
+        list.addItem(line("Time between reminders", "${TripEngine.hm(s.breakEveryMin * 60.0)} of driving. Tap to change.", R.drawable.ic_pace) {
+            set(s.copy(breakEveryMin = next(s.breakEveryMin, listOf(60, 90, 120, 150, 180, 240))))
+        })
+        list.addItem(line("Ask again after \"I'm good\"", "In ${TripEngine.hm(s.askAgainMin * 60.0)}. Tap to change.", R.drawable.ic_pace) {
+            set(s.copy(askAgainMin = next(s.askAgainMin, listOf(10, 15, 20, 30, 45, 60))))
+        })
+        return page("Rest reminder", list)
+    }
+}
+
+class FuelSettings(ctx: CarContext) : Screen(ctx) {
+    private fun set(s: Settings) {
+        TripEngine.updateSettings(s)
+        invalidate()
+    }
+
+    override fun onGetTemplate(): Template {
+        val s = TripEngine.settings
+        val warn = s.fuelWarnPct.toInt()
+        val red = s.reservePct.toInt()
+        val list = ItemList.Builder()
+        list.addItem(line("Warn at", "$warn% in the tank. Tap to change.", R.drawable.ic_fuel) {
+            set(s.copy(fuelWarnPct = next(warn, listOf(20, 25, 30, 35, 40, 50).filter { it > red }).toDouble()))
+        })
+        list.addItem(line("Turns red at", "$red% in the tank. Tap to change.", R.drawable.ic_warn) {
+            set(s.copy(reservePct = next(red, listOf(5, 10, 15, 20, 25).filter { it < warn }).toDouble()))
+        })
+        list.addItem(line("Put fuel stops in the plan", if (s.autoFuel) "On. There is no warning then." else "Off. You choose a station when the warning comes.", R.drawable.ic_flag) {
+            set(s.copy(autoFuel = !s.autoFuel))
+        })
+        return page("Fuel warning", list)
     }
 }
 

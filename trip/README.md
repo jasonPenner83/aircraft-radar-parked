@@ -7,13 +7,11 @@ It's a Car App Library app in the navigation category, so unlike the parked apps
 
 - **Route map** coloured by the weather you'll meet: blue is fine, amber needs care, red is bad
   (freezing rain, heavy or blowing snow, near-zero visibility, dangerous wind).
-- **Timeline** along the bottom with the time, sky and temperature for each part of the drive at the
-  hour you'll be there. The cloud button swaps to the weather there right now.
 - **Turn-by-turn**: the next turn with its distance, how long until you get there and at what time, with
   planned stops counted in. Spoken with the phone's own voice, on screen only, or off. Close to a turn the
-  timeline makes room for a close-up map. Leaving the route gets a new one in about ten seconds.
+  phone shows a close-up map. Leaving the route gets a new one in about ten seconds.
 - **Your own stops**: break, gas, fast food, restaurant, overnight, or just pass through. Each has its own
-  length (Settings) that counts in every later time, and a stop of ten minutes or more restarts the break clock.
+  length (Settings) that counts in every later time, and a stop of five minutes or more restarts the break clock.
   **Add a stop** lists towns ahead with the time you'd be there, then real places
   around the one you pick, ranked by the minutes they add to the drive. A station next door is pointed out, and
   the tank is filled there when that beats stopping for fuel later.
@@ -22,36 +20,40 @@ It's a Car App Library app in the navigation category, so unlike the parked apps
   closure. They describe the road now, not when you get there, and refresh every half hour. Reports more than
   two days old are thrown away.
 - **Arrival**: time in the destination's own time zone, conditions then, and the 12 hours after.
-- **Stops**: fuel planned from tank size, fuel use and what's in the tank, always above a reserve;
-  breaks on a set interval, combined with fuel when they fall close together.
+- **Fuel**: at 30% in the tank a warning shows on the map with the next station. Tap it for the stations ahead: how far, how much
+  driving each adds, what's left in the tank on getting there, and whether the tank lasts to the destination. It comes earlier when the last
+  station in reach is close, turns red at the reserve (20%), and goes away after filling up or choosing a station. Both levels are in Settings on
+  the phone and in the truck. Until a station is chosen, a fill-up the trip needs counts in the arrival time. Settings can plan the fuel stops by itself instead.
+- **Against the plan**: the arrival expected when the drive began is kept, through new routes and restarts. The map shows how far ahead or
+  behind it the truck is, and how much of that is stops that weren't planned. The morning after a night starts a new one. Saved trips
+  show how their last drive went.
 - **Nights and deadlines**: mark a stop as overnight and set when you need to arrive. The last
   morning's start is worked back from that time with half an hour in hand (10 AM at the latest), and
   the plan shows how much time is to spare. Without a night on the way it shows when to leave.
 - **Truck screen**: laid out like Google Maps, with a full map, the next turn on a green card at the top left, and the time left,
   arrival, speed and limit along the bottom. The Stops button lists every stop
-  with its arrival at the current speed and at the limit. The cloud button lists the weather at the stops and any warning areas, and the gauge
-  button beside it opens the weather timeline and the pace panel. A warning also shows by itself from 30 km before it starts. The compass button swaps
-  track up and north up; on a map that turns, the names printed on it turn too. The whole route is a button in the Stops list,
-  and light, dark or automatic colours are a button in the weather list. Next to Android
+  with its arrival, first planned and now; tap one to change it. The cloud button lists the weather at the stops and any warning areas.
+  A warning also shows by itself from 30 km before it starts. The compass button swaps
+  track up and north up; on a map that turns, the names printed on it turn too. The whole route is in the menu. Next to Android
   Auto's media card everything moves into the part that shows.
+- **Lists** on the truck screen (stops, weather, rest, fuel, info) all look alike and lie over the map, so nothing under them moves. While one is
+  open, Close is the only button. Tap the title or drag to see the rest of a long one.
 - **Gauge cluster**: a truck that shows Android Auto's next turn between the gauges also gets the next stop with its arrival
   time, and warnings (snow, closed roads), eight seconds at a time in place of the street name. Only while this app gives the
   directions and the next turn is over 10 km away. Settings on the phone turns it off.
 - **Search around a stop**: looks for a place by name around any stop or town, such as every A&W in a city, and puts the one that adds
   the least driving first. In the truck, earlier searches and common names can be tapped, since the keyboard only opens while parked.
 - **Themes** for the truck screen: standard, LCARS, Vice, glass cockpit, Cyber and Aurora. Pick one under Settings on the phone, or with the
-  Theme button behind the search button in the truck. Caution and danger keep their own amber and red in every theme.
-- The **menu button** on the truck screen holds what doesn't need its own button: adding a stop, the info page, the whole route, spoken directions, theme, light or dark.
+  menu in the truck. Caution and danger keep their own amber and red in every theme.
+- The **menu button** on the truck screen holds what doesn't need its own button: adding a stop, fuel, everything ahead, the whole route, the info page and the settings (spoken directions, rest reminder, fuel warning, theme, light or dark).
 - The **info page** shows the road you're on, position, speed, track, altitude above sea level, province or state, time zone and local time.
-- **Arrival times** use the pace you've been holding against the limit, so pulling out of a stop doesn't upset them. Beside the arrival is what that pace is worth
-  against driving at the limit. Until there's a pace, the map's normal speeds count.
+- **Arrival times** use the pace you've been holding against the limit, so pulling out of a stop doesn't upset them. Until there's a pace, the map's normal speeds count.
 - **Time zones**: a time that isn't in the truck's own zone says which one it's in ("2:11 PM SK"), and while local and home time differ both show on the map.
   Settings has the home zone. The provinces that stopped changing their clocks in 2026 are written into the app (`core/Zones.kt`), so an old phone can't get them wrong.
-- **Rests**: after the time set for a break, the app asks how you're doing, with "Rest soon" and "I'm good" as answers. The cup button adds a rest
-  at the next good place at any time. Settings can put breaks in the plan by itself instead.
-- The **arrival bar** shows the end of the day's drive or the next stop. Tap it, or use the button in the Stops list, to switch.
-- **Pace meter**: speed against the posted limit, and what the extra speed buys over the rest of the
-  drive: minutes saved, fuel cost, and whether it forces another fuel stop.
+- **Rests**: after the time set, the app asks how you're doing and lists the next places to stop. Choosing one starts the timer over, and so does a
+  stop of five minutes. "I'm good" asks again after a while. Both times and an off switch are in Settings on the phone and in the truck. The cup button
+  opens the same list at any time.
+- The **arrival bar** shows the end of the day's drive or the next stop. Tap it to switch.
 - **Reminders** for fuel, breaks and bad weather ahead pop up over whatever is on the car screen.
 
 ## Use
@@ -76,7 +78,7 @@ It's a Car App Library app in the navigation category, so unlike the parked apps
 3. Tap **Start drive**. Prefer Google Maps' directions? Tap **Open in Google Maps** to send it the same stops;
    Road Trip's own directions go quiet so two voices don't talk over each other. Tap **Directions** to bring them back.
    **Share my ETA** opens the share sheet with your arrival time.
-4. Tap the fuel button on the car screen (or **Filled up** on the phone) after filling.
+4. Tap **Filled up** in the fuel list on the car screen (or on the phone) after filling.
 
 Parked for an hour and a half at an overnight stop, the drive pauses itself. Tap **Start drive** in the morning.
 

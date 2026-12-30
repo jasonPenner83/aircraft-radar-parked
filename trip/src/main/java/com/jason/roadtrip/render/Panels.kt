@@ -1,0 +1,81 @@
+package com.jason.roadtrip.render
+
+import android.graphics.Canvas
+import android.graphics.RectF
+import com.jason.roadtrip.Ahead
+import com.jason.roadtrip.Fuel
+import com.jason.roadtrip.TripEngine
+import com.jason.roadtrip.Versus
+import com.jason.roadtrip.Whereabouts
+import com.jason.roadtrip.core.Risk
+import com.jason.roadtrip.core.Stop
+
+/** A list over the map: a title, rows, and maybe a button. [heads] name the columns on the right. */
+class Panel(
+    val title: String, val lines: List<Line>, val color: Int = Ink.DIM, val heads: List<String> = emptyList(), val button: String? = null,
+    /** One short row each, for name and value. */
+    val slim: Boolean = false,
+) {
+    /** [cols] are the right-hand columns: a word or number, and something small under it. [key] says what a tap on the row means. */
+    class Line(val title: String, val sub: String = "", val cols: List<Pair<String, String>> = emptyList(), val color: Int = Ink.TEXT, val subColor: Int = Ink.DIM,
+        val key: Any? = null, val icon: ((Canvas, Float, Float, Float) -> Unit)? = null)
+
+    /** Taps on the title and the button. */
+    enum class Tap { MORE, BUTTON }
+
+    /** What each list shows. Only words and numbers here; the drawing is in [TripRenderer.panel]. */
+    companion object {
+        /** "Wed 3:40 PM SK" as the time over the day and the zone. */
+        private fun time(said: String): Pair<String, String> {
+            val bare = TripRenderer.short(said)
+            val parts = bare.split(" ", limit = 3)
+            return parts.take(2).joinToString(" ") to listOfNotNull(said.substringBefore(' ').takeIf { said != bare }, parts.getOrNull(2)).joinToString(" ")
+        }
+
+        fun stops(e: TripEngine, icon: (Stop?) -> (Canvas, Float, Float, Float) -> Unit): Panel {
+            val t = e.trip ?: return Panel("No trip planned", emptyList())
+            val both = e.driving && Versus.known
+            return Panel("Stops ahead", e.stopTimes().map { s ->
+                val stay = s.stop?.let { if (it.night) " · overnight" else " · ${it.minutes} min stop" } ?: ""
+                val was = Versus.plannedAt(s.stop?.lat ?: t.dest.lat, s.stop?.lon ?: t.dest.lon)
+                val now = time(e.timeAt(s.mine ?: s.limit, s.km))
+                Line(s.stop?.let { it.name.ifEmpty { it.town.ifEmpty { it.kind } } } ?: t.dest.name, "${Math.round(s.km - e.kmNow)} km$stay",
+                    if (both) listOf(was?.let { time(e.timeAt(it, s.km)) } ?: ("added" to ""), now) else listOf(now), key = s.stop, icon = icon(s.stop))
+            }, heads = if (both) listOf("Plan", "Now") else listOf("Arrival"))
+        }
+
+        fun weather(e: TripEngine): Panel = Panel("Weather when you get there", Ahead.weatherList(e).map { s ->
+            val x = s.wx
+            val away = Math.round(s.km - e.kmNow)
+            // A warning says what it's like in its name, so the wind goes beside it.
+            val said = if (x == null) "No forecast yet" else if (s.warning != null) "gusts ${x.gustKmh.toInt()} km/h" else x.label
+            Line(s.name, s.warning?.let { (if (away < 1) "Here" else "In $away km") + ", for ${Math.round(it.to - s.km).coerceAtLeast(1)} km" } ?: "$away km · ${s.time}",
+                listOf((x?.temp ?: "") to said), if (s.warning != null) Ink.risk(x!!.risk) else Ink.TEXT) { c, cx, cy, d ->
+                if (s.warning != null) Icons.warn(c, cx, cy, 24 * d, Ink.risk(x!!.risk), Ink.BG) else if (x != null) Icons.sky(c, x.sky, x.day, cx, cy, 26 * d)
+            }
+        }, button = "All ahead")
+
+        fun info(e: TripEngine) = Panel("Info", Whereabouts.lines(e).map { Line(it.name, cols = listOf(it.value to ""), color = Ink.DIM) }, slim = true)
+
+        /** Where to rest. [asked] when the app brought it up. */
+        fun rest(e: TripEngine, asked: Boolean): Panel = Panel(
+            if (asked) "How are you doing? ${e.hm(e.sinceBreakSec)} since a break" else "Where do you want to rest?",
+            e.restSpots().map { (km, p) ->
+                val plan = e.plan!!.etaAt(km)
+                Line(p.name, listOfNotNull("${Math.round(km - e.kmNow)} km", p.detail.ifEmpty { null }?.takeIf { it != p.name }).joinToString(" · "),
+                    listOf(time(e.timeAt(if (e.driving) e.now() + e.secTo(km).toLong() else plan, km))), key = p) { c, cx, cy, d -> Icons.cup(c, cx, cy, 22 * d, Ink.TEXT) }
+            }.ifEmpty { listOf(Line("No place to stop is mapped nearby")) },
+            if (asked) Ink.TEXT else Ink.DIM, button = if (asked) "I'm good" else null)
+
+        fun fuel(e: TripEngine): Panel {
+            val (said, how) = Fuel.verdict(e)
+            return Panel(said, Fuel.stations(e).map { s ->
+                val left = if (s.inReach) "${s.leftPct.toInt()}% left" else "out of reach"
+                Line(listOf(s.place.name, s.place.detail).filter { it.isNotEmpty() }.joinToString(", "), "${Math.round(s.km - e.kmNow)} km · ${s.offText()}",
+                    listOf(time(e.timeAt(e.now() + e.secTo(s.km).toLong(), s.km)).let { it.first + (if (it.second.isEmpty()) "" else " ${it.second}") } to left),
+                    subColor = Ink.DIM, key = s) { c, cx, cy, d -> Icons.pump(c, cx, cy, 22 * d, if (s.inReach) Ink.TEXT else Ink.RED, Ink.PANEL) }
+            }.ifEmpty { listOf(Line("No stations are mapped ahead")) },
+                when (how) { 0 -> Ink.GREEN; 1 -> Ink.AMBER; else -> Ink.RED }, button = "Filled up")
+        }
+    }
+}
