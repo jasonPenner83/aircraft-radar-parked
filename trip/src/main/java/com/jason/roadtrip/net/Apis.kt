@@ -84,7 +84,13 @@ object Search {
     /** Only what really goes by the name asked for: "a and w" and "A&W" are the same, "West Avenue" isn't. */
     fun called(l: List<Place>, q: String): List<Place> {
         val want = plain(q.replace(" and ", " & ", true))
-        return if (want.isEmpty()) emptyList() else l.filter { plain(it.name.replace(" and ", " & ", true)).contains(want) }
+        if (want.isEmpty()) return emptyList()
+        // A short name has to be words of its own, or A&W finds every law office and pet shop with paws.
+        return if (want.length > 3) l.filter { plain(it.name.replace(" and ", " & ", true)).contains(want) }
+        else l.filter { p ->
+            val t = p.name.replace(" and ", " & ", true).split(Regex("[^\\p{L}\\p{N}]+")).map(::plain).filter { it.isNotEmpty() }
+            t.indices.any { i -> (i..t.size).any { j -> t.subList(i, j).joinToString("") == want } }
+        }
     }
 
     /**
@@ -452,7 +458,10 @@ object Along {
     }
 
     private fun pattern(q: String) = q.trim().split(Regex("\\s+(?:and|&)\\s+|\\s*&\\s*|[\\s\"'’\\\\]+")).filter { it.isNotEmpty() }
-        .joinToString(".{0,5}") { Regex("[^\\p{L}\\p{N}]").replace(it, ".") }
+        .map { Regex("[^\\p{L}\\p{N}]").replace(it, ".") }.let { l ->
+            val s = l.joinToString("[^a-z0-9]{0,3}(and)?[^a-z0-9]{0,3}")
+            if (l.sumOf { it.length } > 3) s else "(^|[^a-z0-9])$s([^a-z0-9]|$)"
+        }
 
     /** Everything around [p] with [q] in its name, whichever way "and" is written. */
     fun named(p: LatLon, q: String): List<Place> {

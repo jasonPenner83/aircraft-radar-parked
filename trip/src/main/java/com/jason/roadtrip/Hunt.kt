@@ -110,7 +110,7 @@ object Hunt {
         }
         if (l.size <= MOST) return l
         // A city can have more than fits. The ones closest to the road from every stretch of it go first.
-        val piles = l.groupBy { (it.km / 10).toInt() }.values.map { g -> g.sortedBy { it.cost } }
+        val piles = l.groupBy { (it.km / 10).toInt() }.values.map { g -> g.sortedBy { it.offKm } }
         return (0 until piles.maxOf { it.size }).flatMap { i -> piles.mapNotNull { it.getOrNull(i) } }.take(MOST)
     }
 

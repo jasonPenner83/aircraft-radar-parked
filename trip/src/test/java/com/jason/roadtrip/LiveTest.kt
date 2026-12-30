@@ -112,6 +112,7 @@ class LiveTest {
             Thread.sleep(1500)
             val t1 = System.currentTimeMillis()
             val all = Hunt.search(TripEngine, Hunt.what(q))
+            if (q == "A&W") assertTrue(all.none { it.place.name.contains("Law", true) })
             println("LIVE ahead $q: ${all.size} in ${System.currentTimeMillis() - t1} ms, " + all.groupingBy { it.town }.eachCount())
             for (w in listOf(Hunt.Where.ROAD, Hunt.Where.M90)) {
                 val t2 = System.currentTimeMillis()

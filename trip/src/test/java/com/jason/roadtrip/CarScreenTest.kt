@@ -707,7 +707,15 @@ class CarScreenTest {
         shot("find-failed", side = CarLayout.Side.FIND)
         val q = Along.aheadQuery(listOf(listOf(LatLon(50.0, -100.0), LatLon(50.0, -101.0))), "A&W", emptyList())
         println("QUERY $q")
-        assertTrue(q.contains("[name~\"A.{0,5}W\",i]") && q.contains("(around:12000,50.0000,-100.0000,50.0000,-101.0000)"))
+        assertTrue(q.contains("[name~\"(^|[^a-z0-9])A[^a-z0-9]{0,3}(and)?[^a-z0-9]{0,3}W([^a-z0-9]|\$)\",i]") && q.contains("(around:12000,50.0000,-100.0000,50.0000,-101.0000)"))
+        fun called(q: String, vararg l: String) = com.jason.roadtrip.net.Search.called(l.map { Place(it, "", 50.0, -100.0) }, q).map { it.name }
+        assertEquals(listOf("A&W", "A & W Restaurant", "A and W", "A.W."), called("A&W", "A&W", "A & W Restaurant", "Law Courts", "Prairie Paws", "A and W", "Neepawa Curling Club", "A.W."))
+        assertEquals(listOf("McDonald's"), called("mcdonalds", "McDonald's", "Donair House")); assertEquals(listOf("KFC"), called("kfc", "KFC", "Rockfcal"))
+        // Knowing the detours doesn't change which ones are listed, so none is left without.
+        val many = (0 until 60).map { Hunt.Hit(Place("P$it", "", 50.0, -100.0 - it), 70.0 + it, .1 * (it % 7), "") }
+        val first = Hunt.list(TripEngine, many, Hunt.Where.ROAD).toSet()
+        many.forEachIndexed { i, h -> if (h in first) h.addsMin = 30.0 - i % 11 }
+        assertEquals(first, Hunt.list(TripEngine, many, Hunt.Where.ROAD).toSet())
         Hunt.fetch = f; Hunt.detours = d; Hunt.pause = w
         val names = com.jason.roadtrip.car.HuntScreen.choices().map { it.name }
         println("CHOICES $names"); assertEquals(6, names.size); assertEquals("A&W", names[0])
